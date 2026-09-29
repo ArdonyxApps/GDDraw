@@ -1,5 +1,10 @@
 # GDDraw Architecture
 
+The 0.5.0 material-painting foundation is an isolated CPU model and compositor;
+see [`0.5.0-material-painting.md`](0.5.0-material-painting.md) for its API boundary,
+validation, performance measurements, and remaining integration stages. It does
+not yet change editor painting, scene resources, or document persistence.
+
 The 0.4.0 feature scope is complete; release validation and packaging are tracked in
 [`0.4.0-release-plan.md`](0.4.0-release-plan.md). Implemented work includes continuous
 cross-object painting, reusable tabbed/split panels, palette editing and HEX

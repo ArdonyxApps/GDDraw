@@ -29,6 +29,18 @@ mono_crash.*.json
 !/tests/test_layer_workflows.gd
 !/tests/test_palette_startup.gd
 !/tests/test_material_model.gd
+!/tests/test_material_persistence.gd
+!/tests/test_material_tools.gd
+!/tests/test_material_3d.gd
+!/tests/test_material_export.gd
+!/tests/test_material_sharing.gd
+!/tests/test_material_tint.gd
+!/tests/test_material_tiling.gd
+!/tests/test_material_performance.gd
+!/tests/test_material_ui.gd
+!/tests/test_material_import.gd
+!/tests/test_material_detail.gd
+!/tests/test_material_height.gd
 /resources/
 
 # Local Godot AI/MCP editor integration

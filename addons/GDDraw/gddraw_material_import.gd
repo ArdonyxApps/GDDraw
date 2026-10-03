@@ -1,0 +1,293 @@
+@tool
+extends RefCounted
+## Discovery is metadata-only. Decode only the selected maps; never extract ZIPs.
+const Library := preload("res://addons/GDDraw/gddraw_material_library.gd")
+const IMAGE_EXTENSIONS := ["png", "jpg", "jpeg", "webp"]
+const MAX_FILES := 512
+const MAX_FILE_BYTES := 64 * 1024 * 1024
+const MAX_ARCHIVE_BYTES := 256 * 1024 * 1024
+const MAX_EXPANDED_BYTES := 512 * 1024 * 1024
+const MAX_PIXELS := 64 * 1024 * 1024
+const ALIASES := {
+	"albedo": ["base_color", "basecolour", "basecolor", "albedo", "diffuse", "diff", "color", "colour", "col"],
+	"roughness": ["roughness", "rough", "rgh"],
+	"metallic": ["metallic", "metalness", "metal"],
+	"normal": ["normal_gl", "normal_dx", "nor_gl", "nor_dx", "normalgl", "normaldx", "normal", "norm", "nrm", "nor"],
+	"ao": ["ambient_occlusion", "ambientocclusion", "occlusion", "ao"],
+	"heightmap": ["heightmap", "height", "displacement", "displace", "disp"],
+	"unsupported": [ "emission", "emissive", "specular", "spec", "glossiness", "gloss", "smoothness", "opacity", "alpha", "orm", "arm"]
+}
+
+static func discover(paths: PackedStringArray) -> Dictionary:
+	if paths.is_empty(): return failure("Choose textures, a ZIP texture pack, or one Godot material.")
+	if paths.size() > MAX_FILES: return failure("Select at most %d files." % MAX_FILES)
+	if paths.size() == 1 and paths[0].get_extension().to_lower() in ["tres", "res"]:
+		return import_material(paths[0])
+	var files: Array[Dictionary] = []
+	var preferred_key := ""
+	if paths.size() == 1 and paths[0].get_extension().to_lower() == "zip":
+		var manifest := zip_manifest(paths[0])
+		if not manifest.ok: return manifest
+		for entry in manifest.files:
+			if entry.get_extension().to_lower() in IMAGE_EXTENSIONS:
+				files.append({"path": paths[0], "entry": entry, "label": entry})
+	else:
+		for path in paths:
+			if path.get_extension().to_lower() not in IMAGE_EXTENSIONS:
+				return failure("Select PNG, JPEG, or WebP textures, one ZIP, or one .tres/.res material.")
+			files.append({"path": path, "label": path.get_file()})
+		if paths.size() == 1:
+			preferred_key = identify(paths[0]).key
+			var directory := DirAccess.open(paths[0].get_base_dir())
+			if directory:
+				var siblings := directory.get_files()
+				siblings.sort()
+				for file in siblings:
+					var path := paths[0].get_base_dir().path_join(file)
+					if file.get_extension().to_lower() in IMAGE_EXTENSIONS and path != paths[0] and identify(path).key == preferred_key:
+						files.append({"path": path, "label": file})
+						if files.size() > MAX_FILES: return failure("Too many related textures. Select the desired maps explicitly.")
+	var groups := {}
+	for file in files:
+		var info := identify(str(file.get("entry", file.path)))
+		if not preferred_key.is_empty() and info.key != preferred_key: continue
+		if not groups.has(info.key):
+			var maps := {}
+			for channel in Library.Source.CHANNELS: maps[channel] = []
+			groups[info.key] = {"name": info.name, "label": info.label, "maps": maps, "unassigned": [], "ignored": []}
+		file["normal_convention"] = info.normal_convention
+		var group: Dictionary = groups[info.key]
+		if info.channel == "unsupported": group.ignored.append(file.label)
+		elif info.channel.is_empty(): group.unassigned.append(file)
+		else: group.maps[StringName(info.channel)].append(file)
+	var sets: Array[Dictionary] = []
+	for key in groups:
+		var group: Dictionary = groups[key]
+		# GL and DX describe the same normal map. Prefer explicitly authored GL;
+		# do not present the alternate convention as a duplicate material/set.
+		var gl: Array = group.maps[&"normal"].filter(func(file): return file.normal_convention == "gl")
+		if not gl.is_empty(): group.maps[&"normal"] = gl
+		var count := 0
+		for maps in group.maps.values(): count += maps.size()
+		if count == 0 and group.unassigned.is_empty(): continue
+		# A lone unclassified image can be reviewed as an albedo texture.
+		group["assumed_albedo"] = count == 0 and group.unassigned.size() == 1
+		if group.assumed_albedo:
+			group.maps[&"albedo"].append(group.unassigned.pop_front())
+		sets.append(group)
+	sets.sort_custom(func(a, b): return str(a.label).naturalnocasecmp_to(str(b.label)) < 0)
+	if sets.is_empty(): return failure("No supported texture sets found. Import Albedo, Roughness, Metallic, Normal, AO, and Height from PNG, JPEG, or WebP files.")
+	return {"ok": true, "sets": sets}
+
+static func identify(path: String) -> Dictionary:
+	var stem := path.get_file().get_basename().to_snake_case().to_lower().replace("-", "_").replace(" ", "_").replace(".", "_")
+	var channel := ""
+	var convention := "gl"
+	for candidate in ALIASES:
+		for alias in ALIASES[candidate]:
+			var expression := RegEx.new()
+			expression.compile("(^|_)" + alias + "(_|$)")
+			var found := expression.search(stem)
+			if found:
+				channel = candidate
+				if candidate == "normal": convention = "dx" if alias.ends_with("dx") else ("gl" if alias.ends_with("gl") else "unspecified")
+				stem = stem.substr(0, found.get_start()) + "_" + stem.substr(found.get_end())
+				break
+		if not channel.is_empty(): break
+	var resolution := ""
+	var tokens := PackedStringArray()
+	for token in stem.split("_", false):
+		if token in ["1k", "2k", "4k", "8k", "16k", "512", "1024", "2048", "4096", "8192"]: resolution = token
+		else: tokens.append(token)
+	var parent := path.get_base_dir()
+	if parent.get_file().to_lower() in ["1k", "2k", "4k", "8k", "16k"]:
+		resolution = parent.get_file().to_lower()
+		parent = parent.get_base_dir()
+	var base := "_".join(tokens)
+	if base.is_empty(): base = parent.get_file().to_snake_case().to_lower()
+	if base.is_empty(): base = "material"
+	var title := base.capitalize()
+	var label := title + (" (" + resolution.to_upper() + ")" if not resolution.is_empty() else "")
+	return {"key": parent.to_lower() + "/" + base + ":" + resolution, "name": title, "label": label + " — " + parent.get_file(), "channel": channel, "normal_convention": convention}
+
+static func load_set(group: Dictionary, assignments: Dictionary) -> Dictionary:
+	var material := StandardMaterial3D.new()
+	material.resource_name = group.name
+	var labels := {}
+	var messages := PackedStringArray()
+	for channel in Library.Source.CHANNELS:
+		if not assignments.has(channel): continue
+		var loaded := load_texture(assignments[channel])
+		if not loaded.ok: return loaded
+		if channel == &"normal":
+			var directx: bool = assignments[channel].get("normal_convention", "gl") == "dx"
+			if directx: loaded.texture = ImageTexture.create_from_image(Library.Source.NormalMap.convert_input(loaded.texture.get_image(), true))
+			if directx: messages.append("DirectX normal map converted to OpenGL by flipping its green channel.")
+		material.set(str(channel) + "_texture", loaded.texture)
+		if channel in [&"roughness", &"metallic"]: material.set(channel, 1.0)
+		labels[channel] = assignments[channel].label
+	material.normal_enabled = material.normal_texture != null
+	material.ao_enabled = material.ao_texture != null
+	material.heightmap_enabled = material.heightmap_texture != null
+	material.heightmap_deep_parallax = true
+	material.heightmap_scale = Library.Source.HeightMap.DEFAULT_SCALE
+	material.heightmap_min_layers = 16
+	material.heightmap_max_layers = 32
+	if group.get("assumed_albedo", false): messages.append("Unclassified image assigned to Albedo; review its assignment.")
+	if not group.ignored.is_empty(): messages.append("Unsupported maps left out: " + ", ".join(group.ignored) + ".")
+	if not group.unassigned.is_empty(): messages.append("Unclassified files were not assigned automatically.")
+	for channel in Library.Source.CHANNELS:
+		if not assignments.has(channel): messages.append(Library.Source.channel_label(channel) + (" uses a flat surface; no texture assigned." if channel in [&"normal", &"heightmap"] else " uses its constant value; no texture assigned."))
+	return {"ok": true, "material": material, "labels": labels, "message": "\n".join(messages)}
+
+static func load_texture(file: Dictionary) -> Dictionary:
+	var bytes: PackedByteArray
+	var extension := str(file.get("entry", file.path)).get_extension().to_lower()
+	if file.has("entry"):
+		var manifest := zip_manifest(file.path)
+		if not manifest.ok: return manifest
+		if file.entry not in manifest.files: return failure("The ZIP changed; import it again.")
+		var reader := ZIPReader.new()
+		if reader.open(file.path) != OK: return failure("Could not open the ZIP.")
+		bytes = reader.read_file(file.entry)
+		reader.close()
+		if bytes.size() != int(manifest.files[file.entry]): return failure("A ZIP entry is damaged or incomplete: " + str(file.entry))
+	else:
+		var input := FileAccess.open(file.path, FileAccess.READ)
+		if not input or input.get_length() > MAX_FILE_BYTES: return failure("Texture is unreadable or exceeds 64 MiB: " + str(file.path))
+		bytes = input.get_buffer(input.get_length())
+	if bytes.is_empty() or bytes.size() > MAX_FILE_BYTES: return failure("Texture is empty or too large.")
+	var dimensions := image_dimensions(bytes, extension)
+	if dimensions.x <= 0 or dimensions.y <= 0 or dimensions.x > Library.Source.MAX_DIMENSION or dimensions.y > Library.Source.MAX_DIMENSION or dimensions.x * dimensions.y > MAX_PIXELS:
+		return failure("Unreadable image header or texture exceeds 64 megapixels: " + str(file.label))
+	var image := Image.new()
+	var error := ERR_FILE_UNRECOGNIZED
+	match extension:
+		"png": error = image.load_png_from_buffer(bytes)
+		"jpg", "jpeg": error = image.load_jpg_from_buffer(bytes)
+		"webp": error = image.load_webp_from_buffer(bytes)
+	if error != OK or image.is_empty() or image.get_size() != dimensions: return failure("Could not decode texture: " + str(file.label))
+	if image.get_format() not in [Image.FORMAT_R8, Image.FORMAT_RG8, Image.FORMAT_RGB8, Image.FORMAT_RGBA8, Image.FORMAT_L8, Image.FORMAT_LA8]:
+		return failure("HDR textures are not supported in this pass.")
+	return {"ok": true, "texture": ImageTexture.create_from_image(image)}
+
+static func image_dimensions(bytes: PackedByteArray, extension: String) -> Vector2i:
+	if extension == "png" and bytes.size() >= 24 and bytes.slice(0, 8) == PackedByteArray([137, 80, 78, 71, 13, 10, 26, 10]):
+		return Vector2i(_big32(bytes, 16), _big32(bytes, 20))
+	if extension == "webp" and bytes.size() >= 30 and bytes.slice(0, 4).get_string_from_ascii() == "RIFF" and bytes.slice(8, 12).get_string_from_ascii() == "WEBP":
+		var kind := bytes.slice(12, 16).get_string_from_ascii()
+		if kind == "VP8X": return Vector2i(1 + bytes[24] + (bytes[25] << 8) + (bytes[26] << 16), 1 + bytes[27] + (bytes[28] << 8) + (bytes[29] << 16))
+		if kind == "VP8L" and bytes[20] == 47:
+			var bits := bytes.decode_u32(21)
+			return Vector2i((bits & 16383) + 1, ((bits >> 14) & 16383) + 1)
+		if kind == "VP8 " and bytes[23] == 157 and bytes[24] == 1 and bytes[25] == 42:
+			return Vector2i(bytes.decode_u16(26) & 16383, bytes.decode_u16(28) & 16383)
+	if extension in ["jpg", "jpeg"] and bytes.size() >= 4 and bytes[0] == 255 and bytes[1] == 216:
+		var cursor := 2
+		while cursor + 4 < bytes.size():
+			if bytes[cursor] != 255: return Vector2i.ZERO
+			while cursor < bytes.size() and bytes[cursor] == 255: cursor += 1
+			if cursor + 3 >= bytes.size(): break
+			var marker := bytes[cursor]
+			cursor += 1
+			if marker in [217, 218]: break
+			var length := (bytes[cursor] << 8) + bytes[cursor + 1]
+			if length < 2 or cursor + length > bytes.size(): break
+			if marker in [192, 193, 194, 195, 197, 198, 199, 201, 202, 203, 205, 206, 207] and length >= 7:
+				return Vector2i((bytes[cursor + 5] << 8) + bytes[cursor + 6], (bytes[cursor + 3] << 8) + bytes[cursor + 4])
+			cursor += length
+	return Vector2i.ZERO
+
+static func _big32(bytes: PackedByteArray, offset: int) -> int:
+	return (bytes[offset] << 24) + (bytes[offset + 1] << 16) + (bytes[offset + 2] << 8) + bytes[offset + 3]
+
+static func zip_manifest(path: String) -> Dictionary:
+	# Inspect central-directory sizes before ZIPReader allocates inflated buffers.
+	var input := FileAccess.open(path, FileAccess.READ)
+	if not input or input.get_length() > MAX_ARCHIVE_BYTES: return failure("ZIP is unreadable or exceeds 256 MiB.")
+	var data := input.get_buffer(input.get_length())
+	var end := data.size() - 22
+	var lower := maxi(0, end - 65535)
+	while end >= lower:
+		if data.decode_u32(end) == 0x06054b50 and end + 22 + data.decode_u16(end + 20) == data.size(): break
+		end -= 1
+	if end < lower: return failure("Invalid ZIP directory.")
+	var count := data.decode_u16(end + 10)
+	if count == 65535 or count > MAX_FILES or data.decode_u16(end + 4) != 0 or data.decode_u16(end + 6) != 0 or data.decode_u16(end + 8) != count:
+		return failure("ZIP must be a single archive with at most 512 entries; ZIP64 is not supported.")
+	var cursor := int(data.decode_u32(end + 16))
+	var directory_end := cursor + int(data.decode_u32(end + 12))
+	if directory_end != end: return failure("Invalid ZIP directory bounds.")
+	var files := {}
+	var seen := {}
+	var total := 0
+	for i in range(count):
+		if cursor < 0 or cursor + 46 > end or data.decode_u32(cursor) != 0x02014b50: return failure("Invalid ZIP entry.")
+		var flags := data.decode_u16(cursor + 8)
+		var method := data.decode_u16(cursor + 10)
+		var compressed := int(data.decode_u32(cursor + 20))
+		var expanded := int(data.decode_u32(cursor + 24))
+		var name_length := data.decode_u16(cursor + 28)
+		var next := cursor + 46 + name_length + data.decode_u16(cursor + 30) + data.decode_u16(cursor + 32)
+		if next > end: return failure("Invalid ZIP filename bounds.")
+		var name_bytes := data.slice(cursor + 46, cursor + 46 + name_length)
+		if name_bytes.has(0): return failure("ZIP contains a malformed filename.")
+		var name := name_bytes.get_string_from_utf8()
+		if not safe_archive_name(name) or seen.has(name.to_lower()): return failure("ZIP contains an unsafe or duplicate path: " + name)
+		seen[name.to_lower()] = true
+		if flags & 1 or method not in [0, 8] or data.decode_u16(cursor + 34) != 0: return failure("Encrypted or unsupported ZIP entries cannot be imported.")
+		total += expanded
+		if expanded > MAX_FILE_BYTES or total > MAX_EXPANDED_BYTES: return failure("ZIP exceeds the 64 MiB per-file or 512 MiB expanded limit.")
+		var local := int(data.decode_u32(cursor + 42))
+		if local < 0 or local + 30 > cursor or data.decode_u32(local) != 0x04034b50: return failure("Invalid ZIP file offset.")
+		var payload := local + 30 + data.decode_u16(local + 26) + data.decode_u16(local + 28)
+		if payload > int(data.decode_u32(end + 16)) or payload + compressed > int(data.decode_u32(end + 16)): return failure("ZIP payload exceeds its bounds.")
+		if data.decode_u16(local + 6) != flags or data.decode_u16(local + 8) != method or data.slice(local + 30, local + 30 + data.decode_u16(local + 26)) != name_bytes:
+			return failure("ZIP local and central entries disagree.")
+		if not name.ends_with("/"): files[name] = expanded
+		cursor = next
+	if cursor != directory_end: return failure("Invalid ZIP directory length.")
+	return {"ok": true, "files": files}
+
+static func safe_archive_name(path: String) -> bool:
+	if path.is_empty() or path.begins_with("/") or path.contains("\\") or path.contains(":"): return false
+	for component in path.trim_suffix("/").split("/", true):
+		if component.is_empty() or component in [".", ".."]: return false
+	return true
+
+static func import_material(path: String) -> Dictionary:
+	var local := ProjectSettings.localize_path(path)
+	if not ResourceLoader.exists(local, "StandardMaterial3D"): return failure("Choose a readable StandardMaterial3D .tres/.res resource.")
+	var dependencies := ResourceLoader.get_dependencies(local)
+	var missing := PackedStringArray()
+	for dependency in dependencies:
+		var parts := dependency.split("::")
+		var target: String = parts[parts.size() - 1]
+		if target.get_extension().to_lower() in ["gd", "cs", "gdshader", "gdextension"]: return failure("Scripted and shader materials cannot be imported.")
+		if not local.begins_with("res://") and target.begins_with("res://"):
+			missing.append(target + " (belongs to the source project)")
+		elif not ResourceLoader.exists(target): missing.append(target)
+	if not missing.is_empty(): return failure("Locate these dependencies in Godot, then import the material from this project:\n" + "\n".join(missing))
+	var original = ResourceLoader.load(local, "StandardMaterial3D", ResourceLoader.CACHE_MODE_IGNORE)
+	if not original is StandardMaterial3D or original.get_script() or original.next_pass: return failure("Choose a readable, unscripted, single-pass StandardMaterial3D.")
+	var material := StandardMaterial3D.new()
+	var copied := ["albedo_color", "roughness", "metallic", "normal_enabled", "normal_scale", "ao_enabled", "heightmap_enabled", "heightmap_scale", "heightmap_flip_texture", "heightmap_deep_parallax", "heightmap_min_layers", "heightmap_max_layers", "uv1_scale", "uv1_offset", "texture_repeat"]
+	var labels := {}
+	for channel in Library.Source.CHANNELS:
+		copied.append(str(channel) + "_texture")
+		if channel in Library.Source.SCALAR_CHANNELS and channel != &"heightmap": copied.append(str(channel) + "_texture_channel")
+		var texture: Texture2D = original.get(str(channel) + "_texture")
+		if texture: labels[channel] = texture.resource_path.get_file() if not texture.resource_path.is_empty() else "Embedded texture"
+	var ignored := PackedStringArray()
+	for property in original.get_property_list():
+		var key: String = property.name
+		if key in copied: material.set(key, original.get(key))
+		elif property.usage & PROPERTY_USAGE_STORAGE and not key.begins_with("resource_") and not key.begins_with("metadata/") and key != "script" and original.get(key) != material.get(key):
+			ignored.append(key.capitalize())
+	material.resource_name = original.resource_name if not original.resource_name.is_empty() else path.get_file().get_basename().capitalize()
+	var validation := Library.resolve(material)
+	if not validation.ok: return validation
+	return {"ok": true, "material": material, "labels": labels, "message": "Imported supported material settings." if ignored.is_empty() else "Not carried over: " + ", ".join(ignored) + ". Albedo, Roughness, Metallic, Normal, AO, Height and UV placement are supported."}
+
+static func failure(message: String) -> Dictionary:
+	return {"ok": false, "message": message}

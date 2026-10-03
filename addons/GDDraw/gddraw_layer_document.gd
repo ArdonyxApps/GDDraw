@@ -4,9 +4,11 @@ extends RefCounted
 
 const LayerSession := preload("res://addons/GDDraw/gddraw_layer_session.gd")
 const GradientRaster := preload("res://addons/GDDraw/gddraw_gradient.gd")
+const MaterialArchive := preload("res://addons/GDDraw/gddraw_material_archive.gd")
+const AlbedoTint := preload("res://addons/GDDraw/gddraw_albedo_tint.gd")
 
 const FORMAT_NAME := "gddraw-layered-document"
-const FORMAT_VERSION := 4
+const FORMAT_VERSION := 8
 const MANIFEST_PATH := "manifest.json"
 const MAX_MANIFEST_BYTES := 4 * 1024 * 1024
 const MAX_IMAGE_BYTES := 256 * 1024 * 1024
@@ -86,13 +88,25 @@ static func load_state(path: String) -> Dictionary:
 	if str(manifest.get("format", "")) != FORMAT_NAME:
 		reader.close()
 		return _result(false, "This archive is not a GDDraw layered document.")
-	if int(manifest.get("format_version", 0)) not in [1, 2, 3, FORMAT_VERSION]:
+	if int(manifest.get("format_version", 0)) not in [1, 2, 3, 4, 5, 6, 7, FORMAT_VERSION]:
 		reader.close()
 		return _result(false, "This layered document version is not supported.")
 	var session_manifest: Variant = manifest.get("session", null)
 	if not session_manifest is Dictionary:
 		reader.close()
 		return _result(false, "The layered document has no valid session state.")
+	if int(manifest.format_version) < 5 and _contains_material_metadata(session_manifest):
+		reader.close()
+		return _result(false, "Material layers require document format version 5.")
+	if int(manifest.format_version) < 6 and _contains_albedo_effect(session_manifest):
+		reader.close()
+		return _result(false, "Imported albedo tint requires document format version 6.")
+	if int(manifest.format_version) < 7 and _contains_surface_detail(session_manifest):
+		reader.close()
+		return _result(false, "Normal and AO maps require document format version 7.")
+	if int(manifest.format_version) < 8 and _contains_height_map(session_manifest):
+		reader.close()
+		return _result(false, "Height maps require document format version 8.")
 	var decoded := _decode_session_state(session_manifest, reader, entries)
 	reader.close()
 	return decoded
@@ -198,6 +212,7 @@ static func _encode_target_state(state: Dictionary, target_index: int, files: Di
 		"owner_group_id": str(state.get("owner_group_id", "")),
 		"label": str(state.get("label", "Paint Target")),
 		"channel_id": str(state.get("channel_id", "rgba")),
+		"channel_defaults": state.get("channel_defaults", {"roughness": 1.0, "metallic": 0.0}).duplicate(),
 		"size": [target_size.x, target_size.y],
 		"binding": _json_safe_value(state.get("binding", {})),
 		"nodes": encoded_nodes.get("nodes", []),
@@ -213,8 +228,10 @@ static func _encode_nodes(
 	target_index: int,
 	target_size: Vector2i,
 	files: Dictionary,
-	node_counter: Array
+	node_counter: Array,
+	depth := 0
 ) -> Dictionary:
+	if depth > 64: return _result(false, "The layer hierarchy is too deep.")
 	var encoded_nodes: Array = []
 	for node_value in nodes:
 		if not node_value is Dictionary:
@@ -224,6 +241,9 @@ static func _encode_nodes(
 			return _result(false, "A paint target exceeds the layer-node safety limit.")
 		var state: Dictionary = node_value
 		var kind := int(state.get("kind", 0))
+		var tint: Variant = state.get("albedo_tint", Color.WHITE)
+		var opaque: Variant = state.get("albedo_opaque", false)
+		if not AlbedoTint.valid(tint, opaque, kind == 1): return _result(false, "Invalid group albedo effect.")
 		var encoded := {
 			"id": str(state.get("id", "")),
 			"kind": kind,
@@ -233,7 +253,19 @@ static func _encode_nodes(
 			"locked": bool(state.get("locked", false)),
 			"children": [],
 		}
-		if kind in [0, 2, 3]:
+		if tint != Color.WHITE or opaque:
+			encoded["albedo_tint"] = [tint.r, tint.g, tint.b]
+			encoded["albedo_opaque"] = opaque
+		if kind == 4:
+			if state.get("children", []) != []: return _result(false, "Material layers cannot contain child layers.")
+			var payload = preload("res://addons/GDDraw/gddraw_material_layer.gd").from_state(state.get("material", {}))
+			if not payload or payload.get_bounds() != Rect2i(Vector2i.ZERO, target_size) or state.get("origin", Vector2i.ZERO) != Vector2i.ZERO:
+				return _result(false, "Material coverage must match the target dimensions.")
+			if not MaterialArchive.Source.valid_unit(state.get("opacity", 1.0)): return _result(false, "Invalid material opacity.")
+			var material_result := MaterialArchive.encode(state.get("material", {}), files)
+			if not material_result.ok: return material_result
+			encoded["material"] = material_result.material
+		elif kind in [0, 2, 3]:
 			var serial := int(node_counter[0])
 			var layer_image: Image = state.get("image", null)
 			var eraser_image: Image = state.get("eraser_source", null)
@@ -276,17 +308,20 @@ static func _encode_nodes(
 				var mask_result := _store_png(files, mask_path, state.get("gradient_mask"), layer_image.get_size())
 				if not mask_result.ok: return mask_result
 				encoded["gradient_mask_path"] = mask_path
-		else:
+		elif kind == 1:
 			var child_result := _encode_nodes(
 				state.get("children", []),
 				target_index,
 				target_size,
 				files,
-				node_counter
+				node_counter,
+				depth + 1
 			)
 			if not bool(child_result.get("ok", false)):
 				return child_result
 			encoded["children"] = child_result.get("nodes", [])
+		else:
+			return _result(false, "A layer has an unsupported type.")
 		encoded_nodes.push_back(encoded)
 	var response := _result(true, "Layer nodes encoded.")
 	response["nodes"] = encoded_nodes
@@ -300,10 +335,11 @@ static func _decode_session_state(manifest: Dictionary, reader: ZIPReader, entri
 	if not target_manifests is Array or target_manifests.is_empty() or target_manifests.size() > MAX_TARGETS:
 		return _result(false, "The layered document has an invalid number of paint targets.")
 	var targets: Array[Dictionary] = []
+	var material_sources := {}
 	for target_value in target_manifests:
 		if not target_value is Dictionary:
 			return _result(false, "A layered paint target is malformed.")
-		var decoded := _decode_target_state(target_value, reader, entries)
+		var decoded := _decode_target_state(target_value, reader, entries, material_sources)
 		if not bool(decoded.get("ok", false)):
 			return decoded
 		targets.push_back(decoded.get("target", {}))
@@ -341,7 +377,7 @@ static func _decode_session_state(manifest: Dictionary, reader: ZIPReader, entri
 	return response
 
 
-static func _decode_target_state(manifest: Dictionary, reader: ZIPReader, entries: PackedStringArray) -> Dictionary:
+static func _decode_target_state(manifest: Dictionary, reader: ZIPReader, entries: PackedStringArray, material_sources: Dictionary = {}) -> Dictionary:
 	var size_value: Variant = manifest.get("size", null)
 	if not size_value is Array or size_value.size() != 2:
 		return _result(false, "A layered paint target has invalid dimensions.")
@@ -349,7 +385,7 @@ static func _decode_target_state(manifest: Dictionary, reader: ZIPReader, entrie
 	if not _valid_image_size(target_size):
 		return _result(false, "A layered paint target exceeds the image-size safety limit.")
 	var counter := [0]
-	var decoded_nodes := _decode_nodes(manifest.get("nodes", []), target_size, reader, entries, counter)
+	var decoded_nodes := _decode_nodes(manifest.get("nodes", []), target_size, reader, entries, counter, material_sources)
 	if not bool(decoded_nodes.get("ok", false)):
 		return decoded_nodes
 	var saved_composite: Image
@@ -370,6 +406,7 @@ static func _decode_target_state(manifest: Dictionary, reader: ZIPReader, entrie
 		"owner_group_id": str(manifest.get("owner_group_id", "")),
 		"label": str(manifest.get("label", "Paint Target")),
 		"channel_id": str(manifest.get("channel_id", "rgba")),
+		"channel_defaults": manifest.get("channel_defaults", {"roughness": 1.0, "metallic": 0.0}),
 		"size": target_size,
 		"binding": decoded_binding,
 		"nodes": decoded_nodes.get("nodes", []),
@@ -385,8 +422,11 @@ static func _decode_nodes(
 	target_size: Vector2i,
 	reader: ZIPReader,
 	entries: PackedStringArray,
-	node_counter: Array
+	node_counter: Array,
+	material_sources: Dictionary = {},
+	depth := 0
 ) -> Dictionary:
+	if depth > 64: return _result(false, "The layer hierarchy is too deep.")
 	if not nodes_value is Array:
 		return _result(false, "A layered node list is malformed.")
 	var nodes: Array[Dictionary] = []
@@ -398,7 +438,7 @@ static func _decode_nodes(
 			return _result(false, "A layered paint target exceeds the node safety limit.")
 		var manifest: Dictionary = node_value
 		var kind := int(manifest.get("kind", -1))
-		if kind not in [0, 1, 2, 3]:
+		if kind not in [0, 1, 2, 3, 4]:
 			return _result(false, "A layered node has an unknown type.")
 		var state := {
 			"id": str(manifest.get("id", "")),
@@ -412,7 +452,22 @@ static func _decode_nodes(
 			"eraser_source": null,
 			"children": [],
 		}
-		if kind in [0, 2, 3]:
+		if manifest.has("albedo_tint") or manifest.has("albedo_opaque"):
+			var tint: Variant = manifest.get("albedo_tint")
+			var opaque: Variant = manifest.get("albedo_opaque")
+			if kind != 1 or not tint is Array or tint.size() != 3 or not opaque is bool:
+				return _result(false, "Invalid group albedo effect.")
+			for value in tint:
+				if not MaterialArchive.Source.valid_unit(value): return _result(false, "Invalid group albedo tint.")
+			state["albedo_tint"] = Color(tint[0], tint[1], tint[2], 1.0)
+			state["albedo_opaque"] = opaque
+		if kind == 4:
+			if manifest.get("children", []) != []: return _result(false, "Material layers cannot contain child layers.")
+			if not MaterialArchive.Source.valid_unit(manifest.get("opacity", 1.0)): return _result(false, "Invalid material opacity.")
+			var material_result := MaterialArchive.decode(manifest.get("material"), reader, entries, material_sources)
+			if not material_result.ok: return material_result
+			state["material"] = material_result.state
+		elif kind in [0, 2, 3]:
 			var layer_size := target_size
 			var layer_size_value: Variant = manifest.get("image_size", null)
 			if layer_size_value is Array and layer_size_value.size() == 2:
@@ -452,7 +507,7 @@ static func _decode_nodes(
 				state["gradient_recipe"] = manifest.gradient_recipe.duplicate(true)
 				state["gradient_mask"] = mask_result.image
 		else:
-			var child_result := _decode_nodes(manifest.get("children", []), target_size, reader, entries, node_counter)
+			var child_result := _decode_nodes(manifest.get("children", []), target_size, reader, entries, node_counter, material_sources, depth + 1)
 			if not bool(child_result.get("ok", false)):
 				return child_result
 			state["children"] = child_result.get("nodes", [])
@@ -470,6 +525,55 @@ static func _store_png(files: Dictionary, path: String, image: Image, expected_s
 		return _result(false, "A layer image could not be encoded within the safety limit.")
 	files[path] = bytes
 	return _result(true, "Layer image encoded.")
+
+
+static func _contains_height_map(value: Variant, depth := 0) -> bool:
+	if depth > 128: return true
+	if value is Dictionary:
+		if value.get("maps") is Dictionary and value.maps.has("heightmap"): return true
+		if value.get("channel_defaults") is Dictionary and value.channel_defaults.has("heightmap"): return true
+		for child in value.values():
+			if _contains_height_map(child, depth + 1): return true
+	elif value is Array:
+		for child in value:
+			if _contains_height_map(child, depth + 1): return true
+	return false
+
+static func _contains_surface_detail(value: Variant, depth := 0) -> bool:
+	if depth > 128: return true
+	if value is Dictionary:
+		if value.get("maps") is Dictionary and (value.maps.has("normal") or value.maps.has("ao")): return true
+		if value.get("ao") is float or value.get("ao") is int:
+			if float(value.ao) != 1.0: return true
+		for child in value.values():
+			if _contains_surface_detail(child, depth + 1): return true
+	elif value is Array:
+		for child in value:
+			if _contains_surface_detail(child, depth + 1): return true
+	return false
+
+static func _contains_material_metadata(value: Variant, depth := 0) -> bool:
+	if depth > 128: return true
+	if value is Dictionary:
+		if value.get("kind", -1) == 4 and value.has("material"): return true
+		for child in value.values():
+			if _contains_material_metadata(child, depth + 1): return true
+	elif value is Array:
+		for child in value:
+			if _contains_material_metadata(child, depth + 1): return true
+	return false
+
+
+static func _contains_albedo_effect(value: Variant, depth := 0) -> bool:
+	if depth > 128: return true
+	if value is Dictionary:
+		if value.has("albedo_tint") or value.has("albedo_opaque"): return true
+		for child in value.values():
+			if _contains_albedo_effect(child, depth + 1): return true
+	elif value is Array:
+		for child in value:
+			if _contains_albedo_effect(child, depth + 1): return true
+	return false
 
 
 static func _read_png(

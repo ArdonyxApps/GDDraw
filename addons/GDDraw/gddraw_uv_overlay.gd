@@ -3,6 +3,50 @@ class_name GDDrawUVOverlayBuilder
 extends RefCounted
 
 
+static func texture_overlay(edges: Array, vertices: PackedVector2Array, scale: Vector2, offset: Vector2, repeat_texture: bool) -> Dictionary:
+	var result := {"edges": [], "vertices": PackedVector2Array()}
+	for uv in vertices:
+		var mapped := uv * scale + offset
+		result.vertices.append(Vector2(fposmod(mapped.x, 1.0), fposmod(mapped.y, 1.0)) if repeat_texture else mapped)
+	for edge in edges:
+		var a: Vector2 = edge[0] * scale + offset
+		var b: Vector2 = edge[1] * scale + offset
+		if not a.is_finite() or not b.is_finite(): continue
+		if not repeat_texture:
+			result.edges.append(PackedVector2Array([a, b]))
+			continue
+		if (b - a).abs().x > 4096 or (b - a).abs().y > 4096: continue
+		var cuts: Array[float] = [0.0, 1.0]
+		for axis in range(2):
+			if is_equal_approx(a[axis], b[axis]): continue
+			var first := floori(minf(a[axis], b[axis])) + 1
+			var last := ceili(maxf(a[axis], b[axis]))
+			if last - first > 4096: continue
+			for boundary in range(first, last): cuts.append((boundary - a[axis]) / (b[axis] - a[axis]))
+		cuts.sort()
+		for i in range(cuts.size() - 1):
+			if is_equal_approx(cuts[i], cuts[i + 1]): continue
+			var tile := a.lerp(b, (cuts[i] + cuts[i + 1]) * 0.5).floor()
+			result.edges.append(PackedVector2Array([a.lerp(b, cuts[i]) - tile, a.lerp(b, cuts[i + 1]) - tile]))
+		if result.edges.size() > 100000: break
+	return result
+
+
+static func tiled_triangle(triangle: PackedVector2Array) -> Array:
+	if triangle.size() != 3: return []
+	var minimum := triangle[0].min(triangle[1]).min(triangle[2]).floor()
+	var maximum := triangle[0].max(triangle[1]).max(triangle[2]).floor()
+	if not minimum.is_finite() or not maximum.is_finite() or (maximum.x - minimum.x + 1) * (maximum.y - minimum.y + 1) > 4096: return []
+	var result := []
+	var square := PackedVector2Array([Vector2.ZERO, Vector2.RIGHT, Vector2.ONE, Vector2.DOWN])
+	for y in range(int(minimum.y), int(maximum.y) + 1):
+		for x in range(int(minimum.x), int(maximum.x) + 1):
+			var shifted := PackedVector2Array()
+			for point in triangle: shifted.append(point - Vector2(x, y))
+			result.append_array(Geometry2D.intersect_polygons(shifted, square))
+	return result
+
+
 func extract_from_mesh_instance(mesh_instance: MeshInstance3D) -> Dictionary:
 	if not mesh_instance or not mesh_instance.mesh:
 		return {"edges": [], "vertices": PackedVector2Array()}
@@ -25,7 +69,7 @@ func extract_from_mesh(mesh: Mesh, surface_slots := PackedInt32Array()) -> Dicti
 	for surface_index in slots:
 		if surface_index < 0 or surface_index >= mesh.get_surface_count():
 			continue
-		if mesh.surface_get_primitive_type(surface_index) != Mesh.PRIMITIVE_TRIANGLES:
+		if not mesh is PrimitiveMesh and (not mesh is ArrayMesh or mesh.surface_get_primitive_type(surface_index) != Mesh.PRIMITIVE_TRIANGLES):
 			continue
 		var arrays := mesh.surface_get_arrays(surface_index)
 		if arrays.size() <= Mesh.ARRAY_TEX_UV:

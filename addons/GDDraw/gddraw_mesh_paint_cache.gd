@@ -277,6 +277,32 @@ func query_uv_candidates(point: Vector2, margin := Vector2.ZERO) -> Dictionary:
 	return result
 
 
+func query_texture_uv_candidates(uv: Vector2, scale: Vector2, offset: Vector2, repeat_texture: bool, margin: Vector2) -> Dictionary:
+	var result := {"candidates": [], "nodes_examined": 0, "truncated": false}
+	if not is_valid() or not uv.is_finite() or not scale.is_finite() or not offset.is_finite() or is_zero_approx(scale.x) or is_zero_approx(scale.y): return result
+	var first := Vector2i.ZERO
+	var last := Vector2i.ZERO
+	if repeat_texture:
+		var bounds: Dictionary = _uv_bvh_nodes[_uv_bvh_root]
+		var a: Vector2 = bounds.minimum * scale + offset
+		var b: Vector2 = bounds.maximum * scale + offset
+		var minimum := a.min(b) - margin - uv
+		var maximum := a.max(b) + margin - uv
+		first = Vector2i(ceili(minimum.x), ceili(minimum.y))
+		last = Vector2i(floori(maximum.x), floori(maximum.y))
+		# Linked hover is optional. Avoid unbounded UI work on extreme tiling.
+		if (last.x - first.x + 1) * (last.y - first.y + 1) > 4096:
+			result.truncated = true
+			return result
+	for y in range(first.y, last.y + 1):
+		for x in range(first.x, last.x + 1):
+			var point := (uv + Vector2(x, y) - offset) / scale
+			var query := query_uv_candidates(point, margin / scale.abs())
+			result.nodes_examined += query.nodes_examined
+			for id in query.triangle_ids: result.candidates.append({"triangle_id": id, "uv": point})
+	return result
+
+
 func make_uv_hit(triangle_id: int, point: Vector2, barycentric_tolerance := BARYCENTRIC_TOLERANCE) -> Dictionary:
 	if triangle_id < 0 or triangle_id >= _triangles.size():
 		return {}
@@ -362,7 +388,7 @@ func _normalize_slots(mesh: Mesh, slots: PackedInt32Array) -> PackedInt32Array:
 
 
 func _extract_surface(mesh: Mesh, surface_index: int, edge_members: Dictionary) -> void:
-	if mesh.surface_get_primitive_type(surface_index) != Mesh.PRIMITIVE_TRIANGLES:
+	if not mesh is PrimitiveMesh and (not mesh is ArrayMesh or mesh.surface_get_primitive_type(surface_index) != Mesh.PRIMITIVE_TRIANGLES):
 		return
 	var arrays := mesh.surface_get_arrays(surface_index)
 	surface_array_reads += 1

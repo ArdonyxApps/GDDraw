@@ -636,10 +636,10 @@ func _dock() -> void:
 	panel.model.path = directory + "/dock.json"
 	panel.model.reload()
 	var host = dock._panel_host
-	check(host.panels.keys() == ["layers", "palettes"], "production registration and rail order")
+	check(host.panels.keys() == ["layers", "palettes", "materials"], "production registration and rail order")
 	var old := {"version": 1, "width": 380, "root": {"type": "group", "id": "old", "tabs": ["layers"], "active": "layers", "visible": false}}
 	check(host.restore_description(old), "old Layers-only layout accepted")
-	check(host.layout.tabs == ["layers", "palettes"] and host.layout.active == "layers" and not host.layout.visible and host.dock_width == 380, "migration preserves old layout and visibility")
+	check(host.layout.tabs == ["layers", "palettes", "materials"] and host.layout.active == "layers" and not host.layout.visible and host.dock_width == 380, "migration preserves old layout and visibility")
 	var canvas = dock._canvas
 	var pixels: PackedByteArray = canvas.get_image_copy().get_data()
 	var dirty: bool = dock._is_2d_document_dirty()

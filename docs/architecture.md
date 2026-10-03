@@ -1,9 +1,50 @@
 # GDDraw Architecture
 
-The 0.5.0 material-painting foundation is an isolated CPU model and compositor;
-see [`0.5.0-material-painting.md`](0.5.0-material-painting.md) for its API boundary,
-validation, performance measurements, and remaining integration stages. It does
-not yet change editor painting, scene resources, or document persistence.
+The 0.5.0 material-painting implementation now includes a CPU compositor, Material
+layer payloads, session history, format-8 persistence, and a usable 2D coverage
+workflow with a Materials panel, source discovery, and cached channel previews.
+The first 3D pass adds conservative shared-surface validation, reversible conversion,
+private lit scalar textures, and cross-object material gestures.
+See [`0.5.0-material-painting.md`](0.5.0-material-painting.md) for supported operations,
+validation, performance measurements, and remaining stages. Broader source support
+and performance work remain.
+
+The 3D coordinator partitions each shared-albedo target by authored material
+settings during import and reattachment. Signatures exclude resource labels and
+locality but retain rendering settings and referenced-resource identities; no map
+decoding is needed for grouping. Legacy stacks are copied into independent targets,
+with hierarchy references and runtime binding maps rebuilt together. Persisted
+`material_partition` metadata permits intentional same-PNG reattachment while
+guarding in-place source writes. Color Save As assigns a private replacement to
+all bindings in a partition in one editor action.
+
+`gddraw_material_export.gd` bakes fresh six-channel PNG outputs, configures lossless
+imports, saves a new StandardMaterial3D, and assigns reviewed live bindings in one
+editor undo action per target. The batch save state machine waits for all textures
+before publishing/assigning the material. Export metadata is persisted with target
+bindings and retained by the coordinator across artwork undo; scene assignment and
+layered-save baselines remain separate. The Materials panel also offers 2D export
+through the same review without assignment. See the packaged Materials walkthrough.
+
+Normal and AO channels extend the shared coverage path. Normals store opaque linear
+RGBA8 OpenGL directions; import reconstructs Z from RG and bakes strength (0–1).
+DirectX filename variants flip green, with OpenGL preferred when both are present.
+Encoded directions blend through the complete group tree, then normalize once over
+the flat normal background. AO is linear R8 with a white default. Color layers do
+not contribute to either channel. Archives embed both maps in version 7 and still
+read versions 1–6. Live preview updates use the existing dirty-region tile cache.
+
+Height extends the same scalar path with white as zero depth. `gddraw_height_map.gd`
+bakes 0–16 depth and optional inversion into linear R8 samples relative to a common
+output scale of 16. All preview/export materials use deep parallax with 16–32 layers.
+Missing height contributes white, so old materials remain flat and erasing restores
+underlying relief. Source strength is spatially encoded rather than a global factor
+that would change other painted materials. Archive version 8 stores height assets
+and reads versions 1–7. Godot-native source previews retain authored height settings
+until material conversion; conversion normalizes the parallax quality setting.
+Normal preparation uses a 65,536-entry RG lookup to avoid repeated vector math on
+large images; an all-RG-pairs 2K benchmark improved from 875 to 370 ms with identical
+output. Input GL normals are canonicalized only when creating the paint source.
 
 The 0.4.0 feature scope is complete; release validation and packaging are tracked in
 [`0.4.0-release-plan.md`](0.4.0-release-plan.md). Implemented work includes continuous
@@ -14,7 +55,7 @@ The user has completed native workflow testing and accepted the final UI adjustm
 Exact selection sizing is deferred beyond 0.4.0, with no release assigned.
 
 The packaged [What's New](../addons/GDDraw/docs/whats-new.md) page and offline manual
-describe the user-facing 0.4.0 behavior. Runtime release-version changes, packaging,
+describe the current 0.5.0 development behavior and earlier releases. Packaging
 and publication remain separate release steps.
 
 This document is a compact handoff for future work on the GDDraw Godot editor plugin.
@@ -231,7 +272,7 @@ Current view behavior:
   - **Save:** write the active texture, then continue only on success.
   - **Discard:** continue without writing.
   - **Cancel:** clear only the staged transition.
-- GDDraw's 3D material is a live private preview fed from the shared canvas. **Save Texture** persists that canvas to the texture resource; there is no separate pending preview/material state for an **Apply** command today.
+- Color targets retain albedo texture saving. Converted Material targets use reviewed six-channel export and fresh material assignment; saving only the layered project leaves the scene untouched.
 - Editable and preview images discard imported mip levels while preserving the base RGBA8 pixels. The private preview uses nearest filtering and forces the selected mesh's highest-detail LOD so stale imported mipmaps or generated mesh LODs cannot reveal the pre-edit texture as the camera moves away.
 
 Current 3D preview navigation follows Godot's default primary mouse conventions:

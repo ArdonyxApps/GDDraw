@@ -5,6 +5,8 @@ extends RefCounted
 const LayerSession := preload("res://addons/GDDraw/gddraw_layer_session.gd")
 const TextureSession := preload("res://addons/GDDraw/gddraw_3d_texture_session.gd")
 const StoragePaths := preload("res://addons/GDDraw/gddraw_storage_paths.gd")
+const MaterialSupport := preload("res://addons/GDDraw/gddraw_3d_material_support.gd")
+const MaterialExport := preload("res://addons/GDDraw/gddraw_material_export.gd")
 
 const STATUS := "status"
 const MESSAGE := "message"
@@ -19,6 +21,7 @@ var target_members: Dictionary = {}
 var binding_targets: Dictionary = {}
 var _target_dirty_cache: Dictionary = {}
 var _import_job: Dictionary = {}
+var material_exports: Dictionary = {}
 
 
 func begin(
@@ -215,14 +218,24 @@ func restore_session(saved_session, editor_plugin: EditorPlugin, scene_root: Nod
 			}
 			runtime_members.push_back({"descriptor": descriptor, "session": texture_session})
 			if not binding_key.is_empty():
+				if restored_bindings.has(binding_key):
+					_clear_candidate_sessions(all_candidates)
+					return _result(STATUS_ERROR, "A scene binding belongs to more than one saved target.")
 				restored_bindings[binding_key] = target_id
 		if runtime_members.is_empty():
 			_clear_candidate_sessions(all_candidates)
 			return _result(STATUS_ERROR, "A saved 3D target contains no scene bindings.")
+		if binding.get("material_surface", false):
+			var surface := MaterialSupport.inspect_members(runtime_members)
+			var accepted: Array = binding.get("material_export", {}).get("surface_keys", []).duplicate()
+			accepted.append(binding.get("material_surface_key", ""))
+			if not surface.get("ok", false) or not accepted.has(surface.get("key", "")):
+				_clear_candidate_sessions(all_candidates)
+				return _result(STATUS_ERROR, "The source surface changed or is incompatible with this saved material target. " + str(surface.get("message", "Restore the original scene material before reopening.")))
 		var primary_member: Dictionary = runtime_members[0]
 		var primary_session = primary_member.get("session")
 		restored_texture_sessions[target_id] = primary_session
-		restored_prepared.push_back({"session": primary_session})
+		restored_prepared.push_back({"session": primary_session, "material_partition": binding.get("material_partition", false)})
 		restored_descriptors[target_id] = primary_member.get("descriptor", {})
 		restored_members[target_id] = runtime_members
 	if restored_texture_sessions.size() != saved_session.paint_targets.size():
@@ -241,6 +254,10 @@ func restore_session(saved_session, editor_plugin: EditorPlugin, scene_root: Nod
 	target_descriptors = restored_descriptors
 	target_members = restored_members
 	binding_targets = restored_bindings
+	for target in layer_session.paint_targets:
+		if target.binding.has("material_export"):
+			material_exports[target.target_id] = target.binding.material_export.duplicate(true)
+	partition_material_targets()
 	return _result(
 		STATUS_OK,
 		"Reopened %d layered 3D paint target(s) with %d scene binding(s)." % [texture_sessions.size(), restored_bindings.size()]
@@ -249,6 +266,7 @@ func restore_session(saved_session, editor_plugin: EditorPlugin, scene_root: Nod
 
 func clear() -> void:
 	_import_job.clear()
+	material_exports.clear()
 	var candidates := {}
 	for member_entries_value in target_members.values():
 		for member_entry_value in member_entries_value:
@@ -296,9 +314,41 @@ func _find_duplicate_texture_destination(prepared: Array[Dictionary]) -> String:
 			continue
 		var normalized := path.replace("\\", "/").to_lower()
 		if owners.has(normalized):
-			return path
-		owners[normalized] = true
+			if not owners[normalized] or not entry.get("material_partition", false): return path
+		owners[normalized] = bool(entry.get("material_partition", false))
 	return ""
+
+
+func assign_partition_texture(target_id: String, image: Image, path: String, texture: Texture2D, editor_plugin: EditorPlugin) -> Dictionary:
+	var target = layer_session.get_target(target_id) if layer_session else null
+	var members: Array = target_members.get(target_id, [])
+	if not target or members.is_empty() or not image or not texture:
+		return _result(STATUS_ERROR, "The surface target is unavailable.")
+	var plan := MaterialExport.assignment_plan(members)
+	if plan.status != "ok": return plan
+	for member in members:
+		var actual: Material = member.session.target.get_material_for_slot(member.session.material_slot)
+		if MaterialSupport.sharing_key(actual) != MaterialSupport.sharing_key(member.session.material):
+			return _result(STATUS_ERROR, "A source material changed. Reopen the hierarchy before assigning this texture.")
+	var replacement := members[0].session.material.duplicate(true) as StandardMaterial3D
+	replacement.albedo_texture = texture
+	replacement.resource_local_to_scene = true
+	replacement.set_meta("gddraw_texture_path", path)
+	var result := MaterialExport.assign_replacement(members, replacement, editor_plugin.get_undo_redo() if editor_plugin else null)
+	if result.status != "ok": return result
+	var baseline := image.duplicate()
+	for member in members:
+		var session = member.session
+		session.material = replacement
+		session.target.material = replacement
+		session.texture = texture
+		session.texture_path = path
+		session.baseline_image = baseline
+		session.requires_fresh_output = false
+	for binding in target.binding.get("members", []): binding["texture_path"] = path
+	target.binding["texture_path"] = path
+	_target_dirty_cache.erase(target_id)
+	return _result(STATUS_OK, "Saved and assigned this surface target's texture to all its bindings.")
 
 
 func has_active_session() -> bool:
@@ -418,6 +468,19 @@ func get_primary_binding_for_target(target_id: String) -> Dictionary:
 	return get_binding(str(descriptor.get("key", "")))
 
 
+func restore_material_export_records() -> void:
+	# Export/scene assignment is external to the artwork undo stack.
+	if not layer_session: return
+	for target in layer_session.paint_targets:
+		if material_exports.has(target.target_id):
+			# Once an external material exists, undoing the first paint stroke must
+			# still offer a whole-material export of the original surface.
+			if not target.binding.get("material_surface", false):
+				var original := MaterialSupport.inspect_members(target_members.get(target.target_id, []))
+				if original.get("ok", false): MaterialSupport.convert(target, original)
+			target.binding["material_export"] = material_exports[target.target_id].duplicate(true)
+
+
 func is_dirty(active_target_image: Image = null) -> bool:
 	return not get_dirty_target_ids(active_target_image).is_empty()
 
@@ -431,6 +494,17 @@ func get_dirty_target_ids(active_target_image: Image = null) -> PackedStringArra
 		var texture_session = texture_sessions[target_id]
 		if not target or not texture_session:
 			continue
+		if target.binding.get("material_surface", false):
+			if MaterialExport.is_dirty(target, target_members.get(str(target_id), [])): dirty.append(str(target_id))
+			continue
+		if target.binding.get("material_partition", false):
+			var assignment_changed := false
+			for member in target_members.get(str(target_id), []):
+				var actual: Material = member.session.target.get_material_for_slot(member.session.material_slot)
+				if actual is StandardMaterial3D and actual.albedo_texture != member.session.texture: assignment_changed = true
+			if assignment_changed:
+				dirty.append(str(target_id))
+				continue
 		var cache_key := _make_target_dirty_cache_key(target, texture_session)
 		var cached: Dictionary = _target_dirty_cache.get(str(target_id), {})
 		var target_is_dirty: bool
@@ -589,9 +663,77 @@ func _build_layer_session(group_descriptors: Array, prepared: Array[Dictionary],
 		target_members[target.target_id] = runtime_members
 
 	layer_session = session
+	partition_material_targets()
 	if mark_saved and layer_session.has_method("mark_layered_saved"):
 		layer_session.mark_layered_saved()
 	return layer_session.get_active_target() != null
+
+
+func partition_material_targets() -> bool:
+	if not layer_session: return false
+	var changed := false
+	var signatures := {}
+	for original in layer_session.paint_targets.duplicate():
+		var members: Array = target_members.get(original.target_id, [])
+		if original.binding.get("material_partition", false):
+			for member in members: member.session.requires_fresh_output = true
+		var partitions := {}
+		for member in members:
+			var material: Material = member.session.material
+			var resource_id: int = material.get_instance_id() if material else 0
+			if not signatures.has(resource_id): signatures[resource_id] = MaterialSupport.sharing_key(material)
+			var signature: String = signatures[resource_id]
+			if not partitions.has(signature): partitions[signature] = []
+			partitions[signature].append(member)
+		if partitions.size() < 2: continue
+		var groups := {}
+		for member in members:
+			var descriptor: Dictionary = member.descriptor
+			var group_key := str(descriptor.get("group_key", descriptor.get("source_key", "")))
+			for group in layer_session.object_groups:
+				if str(group.get("source_key", "")) == group_key:
+					groups[str(descriptor.key)] = str(group.id)
+		# Unrecognized legacy hierarchy metadata must not partially migrate artwork.
+		if groups.size() != members.size(): continue
+		var snapshot: Dictionary = original.capture_state()
+		for group in layer_session.object_groups:
+			var ids: PackedStringArray = group.target_ids
+			var index := ids.find(original.target_id)
+			if index >= 0: ids.remove_at(index)
+			group.target_ids = ids
+		layer_session.paint_targets.erase(original)
+		texture_sessions.erase(original.target_id)
+		target_descriptors.erase(original.target_id)
+		target_members.erase(original.target_id)
+		var partition_index := 0
+		for subset in partitions.values():
+			var target := LayerSession.PaintTarget.new()
+			target.restore_state(snapshot)
+			target.target_id = original.target_id if partition_index == 0 else ""
+			var primary: Dictionary = subset[0]
+			var saved_members: Array[Dictionary] = []
+			for member in subset:
+				var saved := _make_persistent_binding(member.descriptor, member.session)
+				for previous in original.binding.get("members", []):
+					if previous.get("key", "") == saved.key: saved = previous.duplicate(true)
+				saved_members.append(saved)
+			for key in saved_members[0]: target.binding[key] = saved_members[0][key]
+			target.binding["members"] = saved_members
+			target.binding["material_partition"] = true
+			target.label = str(primary.descriptor.get("label", original.label)) + " · Surface %d" % (partition_index + 1)
+			layer_session.add_target(groups[str(primary.descriptor.key)], target)
+			for member in subset:
+				member.session.requires_fresh_output = true
+				layer_session.add_target_reference(groups[str(member.descriptor.key)], target.target_id)
+				binding_targets[str(member.descriptor.key)] = target.target_id
+			texture_sessions[target.target_id] = primary.session
+			target_descriptors[target.target_id] = primary.descriptor
+			target_members[target.target_id] = subset
+			if target.binding.has("material_export"): material_exports[target.target_id] = target.binding.material_export.duplicate(true)
+			partition_index += 1
+		changed = true
+	if changed: _target_dirty_cache.clear()
+	return changed
 
 
 func _get_texture_layer_name(texture_session, descriptor: Dictionary) -> String:

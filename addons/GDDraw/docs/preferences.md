@@ -88,6 +88,14 @@ Select **Reset** to restore the neutral default checkerboard colors.
 
 ## Files tab
 
+### Materials
+
+Choose the project material folder (default `res://gddraw/materials`). It is scanned
+recursively alongside bundled materials in `res://addons/GDDraw/resources/materials`.
+New materials and saved copies go into the project folder. The folder is remembered
+per project and created only when saving; bundled originals cannot be overwritten.
+
+
 ### Default Canvas
 
 Width and height determine the starting dimensions of newly created blank GDDraw documents.

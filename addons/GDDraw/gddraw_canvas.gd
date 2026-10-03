@@ -5,6 +5,14 @@ extends Control
 signal stroke_committed(previous_image: Image)
 signal drawing_gesture_finished()
 var prepare_drawing_layer: Callable
+var material_coverage_mode := false
+var material_paint_mode := false
+var material_strength := 1.0
+var material_fill_reference: Image
+var material_dirty_rect := Rect2i()
+var material_preview_dirty_rect := Rect2i()
+var material_texture_repeat := false
+var _uv_stroke_repeat := false
 signal canvas_size_changed(size: Vector2i)
 signal view_changed(zoom_percent: int)
 signal color_picked(color: Color, pixel: Vector2i)
@@ -418,8 +426,9 @@ var active_tool := ToolMode.BRUSH:
 			_is_lasso_selecting = false
 			if _has_floating_selection:
 				_commit_floating_selection(false)
-			_clear_selection()
-			selection_cleared.emit()
+			if not material_paint_mode or active_tool not in [ToolMode.BRUSH, ToolMode.ERASER, ToolMode.FILL]:
+				_clear_selection()
+				selection_cleared.emit()
 		if active_tool != ToolMode.PAN:
 			_is_panning = false
 		_has_preview = false
@@ -1110,22 +1119,27 @@ func end_uv_stroke() -> void:
 	_end_stroke()
 
 
-func begin_uv_triangle_stroke(uv: Vector2, triangle_uvs: PackedVector2Array, original_image: Image = null) -> void:
+func begin_uv_triangle_stroke(uv: Vector2, triangle_uvs: PackedVector2Array, original_image: Image = null, repeat_texture := false) -> void:
 	if active_tool != ToolMode.EYEDROPPER and not _prepare_drawing_destination(): return
 	if not editing_enabled and active_tool != ToolMode.EYEDROPPER:
 		return
-	var pixel := _uv_to_image_pixel(uv)
+	_uv_stroke_repeat = repeat_texture
+	var pixel := _uv_to_image_pixel(Vector2(fposmod(uv.x, 1.0), fposmod(uv.y, 1.0)) if repeat_texture else uv)
 	if active_tool == ToolMode.FILL:
 		var previous_image := get_image_copy()
-		if _flood_fill(pixel, brush_color, false, false):
+		if _flood_fill(pixel, brush_color, false, false, repeat_texture):
 			_refresh_texture()
 			stroke_committed.emit(previous_image)
+		_uv_stroke_repeat = false
 		return
 	if active_tool == ToolMode.EYEDROPPER:
 		color_picked.emit(_make_display_image(_image).get_pixel(pixel.x, pixel.y), pixel)
+		_uv_stroke_repeat = false
 		return
 	if not _is_stroke_tool():
+		_uv_stroke_repeat = false
 		return
+	if repeat_texture: pixel = _unwrapped_uv_pixel(uv)
 	_begin_live_stroke_state()
 	# Native layer bounds can be smaller than the editable document workspace.
 	# In that case raster coverage needs a workspace-sized baseline of its own.
@@ -1136,14 +1150,16 @@ func begin_uv_triangle_stroke(uv: Vector2, triangle_uvs: PackedVector2Array, ori
 	_refresh_texture()
 
 
-func continue_uv_triangle_stroke(uv: Vector2, triangle_uvs: PackedVector2Array, connect_from_previous := true) -> void:
+func continue_uv_triangle_stroke(uv: Vector2, triangle_uvs: PackedVector2Array, connect_from_previous := true, repeat_texture := false, previous_uv_shift := Vector2.ZERO, previous_triangle_uvs := PackedVector2Array()) -> void:
 	if not editing_enabled:
 		return
 	if not _is_drawing:
 		return
-	var pixel := _uv_to_image_pixel(uv)
+	_uv_stroke_repeat = repeat_texture
+	var pixel := _unwrapped_uv_pixel(uv) if repeat_texture else _uv_to_image_pixel(uv)
 	if connect_from_previous:
-		_draw_uv_3d_line(_last_pixel, pixel, triangle_uvs)
+		var shifted_previous := _last_pixel + Vector2i((previous_uv_shift * Vector2(_document_rect.size)).round())
+		_draw_uv_3d_line(shifted_previous, pixel, triangle_uvs, previous_triangle_uvs)
 	else:
 		_stamp_uv_3d(pixel, triangle_uvs)
 	_last_pixel = pixel
@@ -1152,6 +1168,7 @@ func continue_uv_triangle_stroke(uv: Vector2, triangle_uvs: PackedVector2Array, 
 
 func end_uv_triangle_stroke() -> void:
 	_end_stroke()
+	_uv_stroke_repeat = false
 
 
 func is_uv_stroke_active() -> bool:
@@ -1173,12 +1190,13 @@ func suspend_uv_triangle_stroke() -> Dictionary:
 	_stroke_start_image = null
 	_stroke_coverage = PackedFloat32Array()
 	_stroke_has_changes = false
+	_uv_stroke_repeat = false
 	return state
 
 
-func resume_uv_triangle_stroke(state: Dictionary, uv: Vector2, triangle_uvs: PackedVector2Array, previous_image: Image = null) -> void:
+func resume_uv_triangle_stroke(state: Dictionary, uv: Vector2, triangle_uvs: PackedVector2Array, previous_image: Image = null, repeat_texture := false) -> void:
 	if state.is_empty():
-		begin_uv_triangle_stroke(uv, triangle_uvs, previous_image)
+		begin_uv_triangle_stroke(uv, triangle_uvs, previous_image, repeat_texture)
 		return
 	_begin_live_stroke_state()
 	_stroke_start_image = state["start_image"]
@@ -1187,7 +1205,7 @@ func resume_uv_triangle_stroke(state: Dictionary, uv: Vector2, triangle_uvs: Pac
 	# Release the transferred packed array before stamping to avoid a full-size
 	# copy-on-write allocation on every return to an earlier target.
 	state.clear()
-	continue_uv_triangle_stroke(uv, triangle_uvs, false)
+	continue_uv_triangle_stroke(uv, triangle_uvs, false, repeat_texture)
 
 
 # Pixel-endpoint shape entry points shared by private 3D surface tools. They use
@@ -3407,6 +3425,10 @@ func _uv_to_image_pixel(uv: Vector2) -> Vector2i:
 	)
 
 
+func _unwrapped_uv_pixel(uv: Vector2) -> Vector2i:
+	return _document_rect.position + Vector2i(floori(uv.x * _document_rect.size.x), floori(uv.y * _document_rect.size.y))
+
+
 func _draw_stroke_preview() -> void:
 	if not _has_preview or _is_drawing or _is_shape_previewing:
 		return
@@ -3545,9 +3567,8 @@ func _draw_external_hover_island_outline(display_scale: float) -> void:
 	for triangle in _external_hover_triangles:
 		if triangle.size() < 3:
 			continue
-		_add_external_hover_edge(edges, triangle[0], triangle[1])
-		_add_external_hover_edge(edges, triangle[1], triangle[2])
-		_add_external_hover_edge(edges, triangle[2], triangle[0])
+		for i in range(triangle.size()):
+			_add_external_hover_edge(edges, triangle[i], triangle[(i + 1) % triangle.size()])
 	for edge_value in edges.values():
 		var edge: Array = edge_value
 		if int(edge[2]) != 1:
@@ -4102,6 +4123,7 @@ func _end_stroke() -> void:
 	if not _is_drawing:
 		return
 	_is_drawing = false
+	_uv_stroke_repeat = false
 	if _stroke_start_image:
 		if _stroke_has_changes:
 			_flush_live_composite_refresh()
@@ -4117,6 +4139,7 @@ func _cancel_stroke() -> void:
 	if not _is_drawing:
 		return
 	_is_drawing = false
+	_uv_stroke_repeat = false
 	if _stroke_start_image:
 		_image = _stroke_start_image.duplicate()
 		_refresh_display_texture()
@@ -5055,7 +5078,11 @@ func _apply_pattern_preset(preset: int) -> void:
 			pattern_cell_height = 1
 
 
-func _flood_fill(start: Vector2i, color: Color, apply_mirror := true, apply_fill_style := true) -> bool:
+func _flood_fill(start: Vector2i, color: Color, apply_mirror := true, apply_fill_style := true, wrap_edges := false) -> bool:
+	wrap_edges = wrap_edges or (material_coverage_mode and material_texture_repeat)
+	if material_coverage_mode:
+		apply_fill_style = false
+		color = Color.WHITE
 	var width: int = _image.get_width()
 	var height: int = _image.get_height()
 	if start.x < 0 or start.y < 0 or start.x >= width or start.y >= height:
@@ -5064,6 +5091,7 @@ func _flood_fill(start: Vector2i, color: Color, apply_mirror := true, apply_fill
 	# Region discovery always reads this immutable snapshot. Pattern colors written
 	# earlier in an operation therefore cannot alter later eligibility.
 	var source_image := _image.duplicate()
+	if material_coverage_mode and material_fill_reference: source_image = material_fill_reference
 	var target_color: Color = source_image.get_pixel(start.x, start.y)
 	var pair_foreground: Color = _previous_fill_foreground if _has_previous_fill_palette else brush_color
 	var pair_background: Color = _previous_fill_background if _has_previous_fill_palette else background_color
@@ -5152,8 +5180,14 @@ func _flood_fill(start: Vector2i, color: Color, apply_mirror := true, apply_fill
 
 			var above_open: bool = false
 			var below_open: bool = false
+			if wrap_edges:
+				if left == 0: stack.push_back(Vector2i(width - 1, pixel.y))
+				if right == width - 1: stack.push_back(Vector2i(0, pixel.y))
 			for x in range(left, right + 1):
 				_mark_fill_pixel_visited(visited, width, x, pixel.y)
+				if wrap_edges:
+					if pixel.y == 0: stack.push_back(Vector2i(x, height - 1))
+					if pixel.y == height - 1: stack.push_back(Vector2i(x, 0))
 				if _can_paint_pixel(Vector2i(x, pixel.y)):
 					if stage_custom_render:
 						custom_region.push_back(Vector2i(x, pixel.y))
@@ -5563,13 +5597,18 @@ func _draw_uv_triangle_line(from_pixel: Vector2i, to_pixel: Vector2i, triangle_u
 		_stamp_uv_triangle(Vector2i(roundi(pixel.x), roundi(pixel.y)), triangle_uvs)
 
 
-func _draw_uv_3d_line(from_pixel: Vector2i, to_pixel: Vector2i, triangle_uvs: PackedVector2Array) -> void:
+func _draw_uv_3d_line(from_pixel: Vector2i, to_pixel: Vector2i, triangle_uvs: PackedVector2Array, previous_triangle_uvs := PackedVector2Array()) -> void:
 	var distance := from_pixel.distance_to(to_pixel)
 	var steps := max(1, int(ceil(distance / max(1.0, float(brush_size) * 0.16))))
+	# Treat extreme jumps as disconnected samples rather than freezing the editor.
+	var stamp_budget := maxi(16, mini(16384, int(4194304.0 / maxf(1.0, float(brush_size) * brush_size))))
+	if _uv_stroke_repeat and steps > stamp_budget:
+		_stamp_uv_3d(to_pixel, triangle_uvs)
+		return
 	for index in range(steps + 1):
 		var weight := float(index) / float(steps)
 		var pixel := Vector2(from_pixel).lerp(Vector2(to_pixel), weight)
-		_stamp_uv_3d(Vector2i(roundi(pixel.x), roundi(pixel.y)), triangle_uvs)
+		_stamp_uv_3d(Vector2i(roundi(pixel.x), roundi(pixel.y)), triangle_uvs, previous_triangle_uvs)
 
 
 func _draw_rectangle_outline(from_pixel: Vector2i, to_pixel: Vector2i) -> void:
@@ -5988,6 +6027,9 @@ func _stamp_unmirrored(center: Vector2i) -> void:
 
 
 func _stamp_pixels(center: Vector2i, apply_mirror: bool) -> void:
+	if material_coverage_mode and material_texture_repeat:
+		_stamp_wrapped_uv(center, PackedVector2Array(), apply_mirror)
+		return
 	if not pixel_perfect:
 		_stamp_antialiased(center, apply_mirror)
 		return
@@ -6052,11 +6094,37 @@ func _stamp_uv_triangle(center: Vector2i, triangle_uvs: PackedVector2Array) -> v
 				_paint_pixel(x, y, brush_color, coverage, _is_eraser_tool())
 
 
-func _stamp_uv_3d(center: Vector2i, triangle_uvs: PackedVector2Array) -> void:
-	if brush_touch_pixels:
+func _stamp_uv_3d(center: Vector2i, triangle_uvs: PackedVector2Array, previous_triangle_uvs := PackedVector2Array()) -> void:
+	if _uv_stroke_repeat:
+		_stamp_wrapped_uv(center, triangle_uvs if not brush_touch_pixels else PackedVector2Array(), false, previous_triangle_uvs)
+	elif brush_touch_pixels:
 		_stamp_unmirrored(center)
 	else:
 		_stamp_uv_triangle(center, triangle_uvs)
+
+
+func _stamp_wrapped_uv(center: Vector2i, triangle_uvs: PackedVector2Array, apply_mirror := false, previous_triangle_uvs := PackedVector2Array()) -> void:
+	var radius := maxf(0.5, float(brush_size) * 0.5)
+	var extent := ceili(radius + (0.0 if pixel_perfect else 1.0))
+	var triangle := PackedVector2Array()
+	for uv in triangle_uvs: triangle.append(Vector2(_document_rect.position) + uv * Vector2(_document_rect.size))
+	var previous_triangle := PackedVector2Array()
+	for uv in previous_triangle_uvs: previous_triangle.append(Vector2(_document_rect.position) + uv * Vector2(_document_rect.size))
+	# A footprint may cover the same texel in several tiles. Use its strongest
+	# contribution once, including when stroke overlap is enabled.
+	var coverage_by_pixel := {}
+	for y in range(center.y - extent, center.y + extent + 1):
+		for x in range(center.x - extent, center.x + extent + 1):
+			var sample := Vector2i(x, y)
+			if triangle.size() == 3 and not _pixel_touches_triangle_2d(sample, triangle[0], triangle[1], triangle[2]):
+				if previous_triangle.size() != 3 or not _pixel_touches_triangle_2d(sample, previous_triangle[0], previous_triangle[1], previous_triangle[2]): continue
+			var coverage := _get_brush_pixel_coverage(center, sample, radius)
+			if coverage <= 0: continue
+			var pixel := _document_rect.position + Vector2i(posmod(x - _document_rect.position.x, _document_rect.size.x), posmod(y - _document_rect.position.y, _document_rect.size.y))
+			coverage_by_pixel[pixel] = maxf(coverage, coverage_by_pixel.get(pixel, 0.0))
+	for pixel in coverage_by_pixel:
+		if apply_mirror: _paint_mirrored_pixel(pixel.x, pixel.y, brush_color, coverage_by_pixel[pixel], _is_eraser_tool())
+		elif _can_paint_pixel(pixel): _paint_pixel(pixel.x, pixel.y, brush_color, coverage_by_pixel[pixel], _is_eraser_tool())
 
 
 func _get_brush_pixel_coverage(center: Vector2i, pixel: Vector2i, radius: float) -> float:
@@ -6359,7 +6427,10 @@ func _paint_pixel(x: int, y: int, color: Color, coverage: float, erase := false)
 		return false
 
 	var result := base
-	if erase:
+	if material_coverage_mode:
+		var amount := clampf(effective_coverage * material_strength, 0.0, 1.0)
+		result = Color(1, 1, 1, base.a * (1.0 - amount) if erase else amount + base.a * (1.0 - amount))
+	elif erase:
 		var erase_amount := clampf(effective_coverage * color.a, 0.0, 1.0)
 		if erase_amount <= 0.0:
 			return false
@@ -6410,6 +6481,10 @@ func _paint_pixel(x: int, y: int, color: Color, coverage: float, erase := false)
 	if result.to_rgba32() == current.to_rgba32():
 		return false
 	_image.set_pixel(x, y, result)
+	if material_coverage_mode:
+		var pixel_rect := Rect2i(x, y, 1, 1)
+		material_dirty_rect = material_dirty_rect.merge(pixel_rect) if material_dirty_rect.has_area() else pixel_rect
+		material_preview_dirty_rect = material_preview_dirty_rect.merge(pixel_rect) if material_preview_dirty_rect.has_area() else pixel_rect
 	_stroke_has_changes = true
 	_mark_live_composite_pixel_dirty(Vector2i(x, y))
 	return true

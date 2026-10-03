@@ -74,6 +74,19 @@ func register_panel(id: String, title: String, icon: Texture2D, content: Control
 	button.custom_minimum_size = Vector2(28, 28)
 	button.toggle_mode = true
 	button.focus_mode = FOCUS_ALL
+	button.size_flags_horizontal = SIZE_SHRINK_CENTER
+	button.size_flags_vertical = SIZE_SHRINK_CENTER
+	button.add_theme_constant_override("icon_max_width", 18)
+	button.add_theme_constant_override("h_separation", 0)
+	for state in ["normal", "pressed", "disabled", "hover", "hover_pressed"]:
+		var style := StyleBoxFlat.new()
+		style.bg_color = Color("#383838") if state in ["hover", "hover_pressed"] else Color.TRANSPARENT
+		style.set_content_margin_all(0)
+		style.set_corner_radius_all(4)
+		button.add_theme_stylebox_override(state, style)
+	button.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	for color_name in ["icon_normal_color", "icon_hover_color", "icon_pressed_color", "icon_hover_pressed_color", "icon_focus_color"]:
+		button.add_theme_color_override(color_name, Color.WHITE)
 	button.toggled.connect(func(_pressed: bool): toggle_panel(id))
 	rail.add_child(button)
 	content.size_flags_horizontal = SIZE_EXPAND_FILL

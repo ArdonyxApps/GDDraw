@@ -28,6 +28,7 @@ var mesh_instance: MeshInstance3D
 var material: StandardMaterial3D
 var material_slot := 0
 var texture_path := ""
+var requires_fresh_output := false
 var texture: Texture2D
 var base_image: Image
 var baseline_image: Image
@@ -151,6 +152,8 @@ func get_shared_image_key() -> String:
 
 
 func save_image(image: Image, editor_plugin: EditorPlugin) -> Dictionary:
+	if requires_fresh_output:
+		return _result(STATUS_ERROR, "This independent surface shares its source texture. Save As to a new destination first.")
 	if not has_active_session():
 		return _result(STATUS_ERROR, "No active 3D texture session.")
 	if texture_path.is_empty() and material:
@@ -190,6 +193,8 @@ func save_image_as(image: Image, path: String, editor_plugin: EditorPlugin) -> D
 
 
 func write_image_as(image: Image, path: String) -> Dictionary:
+	if requires_fresh_output and StoragePaths.normalize_path(path).to_lower() == StoragePaths.normalize_path(texture_path).to_lower():
+		return _result(STATUS_ERROR, "Choose a new destination; the original texture belongs to other surface targets too.")
 	if not has_active_session():
 		return _result(STATUS_ERROR, "No active 3D texture session.")
 	if not image or image.is_empty():
@@ -222,6 +227,7 @@ func assign_saved_image_as(image: Image, path: String, next_texture: Texture2D, 
 		material = target.material
 	texture_path = path
 	texture = next_texture
+	requires_fresh_output = false
 	baseline_image = editable_image.duplicate()
 	if material:
 		material.set_meta("gddraw_texture_path", path)
@@ -373,6 +379,7 @@ func refresh_geometry() -> Dictionary:
 
 
 func clear() -> void:
+	requires_fresh_output = false
 	if target and target.has_method("release"):
 		target.release()
 	target = null

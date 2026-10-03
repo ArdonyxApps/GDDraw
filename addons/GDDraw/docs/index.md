@@ -1,6 +1,6 @@
 # Welcome to GDDraw
 
-GDDraw 0.4.0 is a Godot editor plugin for layered 2D artwork and multi-object albedo texture painting. It is designed for fast iteration without leaving the editor.
+GDDraw 0.5.0 is a Godot editor plugin for layered 2D artwork and multi-object texture painting. This development build adds [Material coverage painting](materials.md) for 2D documents and compatible imported 3D surfaces.
 
 > **Screenshot placeholder:** Add a wide overview of GDDraw in Split View. Show a layered texture in the 2D canvas, the painted model in the 3D preview, and the Layers panel with a small hierarchy expanded.
 
@@ -25,7 +25,7 @@ and [Palettes](palettes.md). For continuous painting across model textures, see
 
 ## Compatibility
 
-GDDraw 0.4.0 supports Godot 4.4 and later and is tested through Godot 4.7. It requires a desktop editor build. Native clipboard and file-dialog details can vary by operating system.
+GDDraw supports Godot 4.4 and later and is tested through Godot 4.7. It requires a desktop editor build. Native clipboard and file-dialog details can vary by operating system.
 
 ## Documentation conventions
 

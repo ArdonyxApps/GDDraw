@@ -1,7 +1,7 @@
 @tool
 extends RefCounted
-## Pure CPU reference compositor. Inputs are topmost-first legacy layer nodes
-## and phase-one MaterialLayer objects, including mixed legacy groups.
+## Pure CPU reference compositor. Inputs are topmost-first LayerNodes
+## and standalone MaterialLayer objects, including mixed groups.
 ## It never edits targets, caches, source images, or scene resources.
 
 const LayerNode := preload("res://addons/GDDraw/gddraw_layer_node.gd")
@@ -9,6 +9,7 @@ const MaterialLayer := preload("res://addons/GDDraw/gddraw_material_layer.gd")
 const Source := preload("res://addons/GDDraw/gddraw_material_source.gd")
 const CHANNELS := Source.CHANNELS
 const MAX_DEPTH := 64
+const AlbedoTint := preload("res://addons/GDDraw/gddraw_albedo_tint.gd")
 
 
 static func composite(nodes: Array, size: Vector2i, defaults: Dictionary = {}) -> Dictionary:
@@ -21,18 +22,24 @@ static func composite_region(nodes: Array, size: Vector2i, region: Rect2i, defau
 	if not region.has_area() or not Rect2i(Vector2i.ZERO, size).encloses(region):
 		return _error("The composite region must be inside the target.")
 	for channel in defaults:
-		if channel not in [&"roughness", &"metallic"] or not Source.valid_unit(defaults[channel]):
+		if channel not in Source.SCALAR_CHANNELS or not Source.valid_unit(defaults[channel]):
 			return _error("Invalid material channel default.")
 	if not _valid_nodes(nodes, 0):
 		return _error("Invalid material layer tree.")
 	var output := _buffers(region.size)
 	output.roughness.fill(Color(float(defaults.get(&"roughness", 1.0)), 0, 0, 1))
 	output.metallic.fill(Color(float(defaults.get(&"metallic", 0.0)), 0, 0, 1))
+	output.ao.fill(Color(float(defaults.get(&"ao", 1.0)), 0, 0, 1))
+	output.normal.fill(Source.NormalMap.FLAT)
+	output.heightmap.fill(Color(float(defaults.get(&"heightmap", 1.0)), 0, 0, 1))
 	_composite_nodes(output, nodes, size, region)
 	# Scalar alpha is only an internal group-contribution weight. It is never
 	# exported as albedo alpha or interpreted as color data.
 	output.roughness.convert(Image.FORMAT_R8)
 	output.metallic.convert(Image.FORMAT_R8)
+	output.ao.convert(Image.FORMAT_R8)
+	output.heightmap.convert(Image.FORMAT_R8)
+	if Source.NormalMap.has_maps(nodes): Source.NormalMap.normalize_composite(output.normal)
 	output["ok"] = true
 	output["region"] = region
 	return output
@@ -44,8 +51,10 @@ static func _valid_nodes(nodes: Array, depth: int) -> bool:
 	for node in nodes:
 		if not (node is LayerNode or node is MaterialLayer) or not Source.valid_unit(node.opacity):
 			return false
-		if node is MaterialLayer:
-			if not node.is_valid() or not node.uv_scale.is_finite() or not node.uv_offset.is_finite():
+		if node is LayerNode and not AlbedoTint.valid(node.albedo_tint, node.albedo_opaque, node.is_group()): return false
+		if node is MaterialLayer or node.is_material_layer():
+			var payload = node if node is MaterialLayer else node.material_payload
+			if not payload or not payload.is_valid() or not payload.uv_scale.is_finite() or not payload.uv_offset.is_finite():
 				return false
 		elif node.is_group():
 			if not _valid_nodes(node.children, depth + 1):
@@ -69,11 +78,12 @@ static func _composite_nodes(output: Dictionary, nodes: Array, size: Vector2i, r
 		var node = nodes[index]
 		if not node.visible or node.opacity <= 0.0:
 			continue
-		if node is MaterialLayer:
-			var area: Rect2i = region.intersection(node.get_bounds())
+		if node is MaterialLayer or node.is_material_layer():
+			var payload = node if node is MaterialLayer else node.material_payload
+			var area: Rect2i = region.intersection(payload.get_bounds())
 			if not area.has_area():
 				continue
-			var material := _render_material(node, size, area)
+			var material := _render_material(payload, size, area)
 			for channel in CHANNELS:
 				_blend(output[channel], material[channel], node.opacity, area.position - region.position)
 		elif node.is_group():
@@ -81,6 +91,7 @@ static func _composite_nodes(output: Dictionary, nodes: Array, size: Vector2i, r
 			# metallic=0. Thus albedo-only children cannot reset surface properties.
 			var group := _buffers(region.size)
 			_composite_nodes(group, node.children, size, region)
+			AlbedoTint.apply(group.albedo, node.albedo_tint, node.albedo_opaque)
 			for channel in CHANNELS:
 				_blend(output[channel], group[channel], node.opacity, Vector2i.ZERO)
 		else:
@@ -90,11 +101,17 @@ static func _composite_nodes(output: Dictionary, nodes: Array, size: Vector2i, r
 				_blend(output.albedo, pixels, node.opacity, area.position - region.position)
 
 
-static func _render_material(layer: MaterialLayer, size: Vector2i, area: Rect2i) -> Dictionary:
+static func render_layer_albedo(layer: MaterialLayer, size: Vector2i) -> Image:
+	if not layer or not layer.is_valid() or layer.get_bounds() != Rect2i(Vector2i.ZERO, size):
+		return null
+	return _render_material(layer, size, Rect2i(Vector2i.ZERO, size), [&"albedo"]).albedo
+
+
+static func _render_material(layer: MaterialLayer, size: Vector2i, area: Rect2i, channels := CHANNELS) -> Dictionary:
 	var result := {}
 	var coverage := layer.get_coverage_region(area).get_data()
 	var source := layer.get_source()
-	for channel in CHANNELS:
+	for channel in channels:
 		if not source.has_image(channel):
 			# Constants need no UV math or per-pixel color evaluation. Only the
 			# shared alpha mask is copied; Image.fill supplies the channel values.

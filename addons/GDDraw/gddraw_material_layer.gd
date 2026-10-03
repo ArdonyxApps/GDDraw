@@ -1,7 +1,7 @@
 @tool
 extends RefCounted
-## Phase-one model only: deliberately not a legacy GDDrawLayerNode kind yet.
-## The editor/ZIP writer must not accept these until material persistence lands.
+## Material payload and standalone raster model. GDDrawLayerNode owns hierarchy
+## metadata; its material payload owns source values, coverage and UV placement.
 
 const Source := preload("res://addons/GDDraw/gddraw_material_source.gd")
 
@@ -16,6 +16,7 @@ var uv_offset := Vector2.ZERO
 var repeat_texture := true
 var _source: Source
 var _coverage: Image
+var _coverage_fingerprint := ""
 
 
 static func create(source: Source, coverage: Image):
@@ -24,6 +25,7 @@ static func create(source: Source, coverage: Image):
 	var result = load("res://addons/GDDraw/gddraw_material_layer.gd").new()
 	result._source = source
 	result._coverage = coverage.duplicate()
+	result._coverage_fingerprint = Source.digest(coverage.get_data())
 	return result
 
 
@@ -43,6 +45,35 @@ func is_valid() -> bool:
 
 func get_coverage_copy() -> Image:
 	return _coverage.duplicate()
+
+
+## Internal edits retain ownership while reusing the hash of unchanged pixels.
+func copy():
+	var result = get_script().new()
+	result._source = _source
+	result._coverage = _coverage.duplicate()
+	result._coverage_fingerprint = _coverage_fingerprint
+	result.id = id
+	result.name = name
+	result.visible = visible
+	result.locked = locked
+	result.opacity = opacity
+	result.origin = origin
+	result.uv_scale = uv_scale
+	result.uv_offset = uv_offset
+	result.repeat_texture = repeat_texture
+	return result
+
+
+func with_coverage_patch(patch: Image, position: Vector2i):
+	if locked or not valid_coverage(patch): return null
+	var area := Rect2i(position, patch.get_size())
+	if not Rect2i(Vector2i.ZERO, _coverage.get_size()).encloses(area): return null
+	if _coverage.get_region(area).get_data() == patch.get_data(): return null
+	var result = copy()
+	result._coverage.blit_rect(patch, Rect2i(Vector2i.ZERO, patch.get_size()), position)
+	result._coverage_fingerprint = Source.digest(result._coverage.get_data())
+	return result
 
 
 func get_bounds() -> Rect2i:
@@ -67,7 +98,13 @@ func replace_coverage(coverage: Image) -> bool:
 	if coverage.get_size() == _coverage.get_size() and coverage.get_data() == _coverage.get_data():
 		return false
 	_coverage = coverage.duplicate()
+	_coverage_fingerprint = Source.digest(coverage.get_data())
 	return true
+
+
+func get_fingerprint() -> String:
+	return "|".join([_source.get_fingerprint(), str(_coverage.get_size()), _coverage_fingerprint,
+		str(origin), JSON.stringify([uv_scale.x, uv_scale.y, uv_offset.x, uv_offset.y]), str(repeat_texture)])
 
 
 func capture_state() -> Dictionary:
@@ -90,7 +127,7 @@ static func from_state(state: Dictionary):
 		return null
 	for key in ["uv_scale", "uv_offset"]:
 		var value: Variant = state.get(key, Vector2.ONE if key == "uv_scale" else Vector2.ZERO)
-		if not value is Vector2 or not value.is_finite():
+		if not value is Vector2 or not value.is_finite() or absf(value.x) > 1000000 or absf(value.y) > 1000000:
 			return null
 	var result = create(state.source, state.coverage)
 	if not result:

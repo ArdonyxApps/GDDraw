@@ -3,6 +3,11 @@ extends VBoxContainer
 
 const PanelHost := preload("res://addons/GDDraw/gddraw_panel_host.gd")
 const PalettePanel := preload("res://addons/GDDraw/gddraw_palette_panel.gd")
+const MaterialPanel := preload("res://addons/GDDraw/gddraw_material_panel.gd")
+const MaterialPreview := preload("res://addons/GDDraw/gddraw_material_preview.gd")
+const MaterialPayload := preload("res://addons/GDDraw/gddraw_material_layer.gd")
+const Material3DSupport := preload("res://addons/GDDraw/gddraw_3d_material_support.gd")
+const MaterialExport := preload("res://addons/GDDraw/gddraw_material_export.gd")
 const GradientPanel := preload("res://addons/GDDraw/gddraw_gradient_panel.gd")
 
 class MeshDropHost:
@@ -662,6 +667,24 @@ var _canvas_2d_host: Control
 var _canvas_3d_host: Control
 var _canvas: Control
 var _palette_panel: VBoxContainer
+var _material_panel: MaterialPanel
+var _material_mode_button: CheckButton
+var _material_mode_control: HBoxContainer
+var _material_strength_control: HBoxContainer
+var _material_strength: SpinBox
+var _material_strength_separator: Control
+var _material_color_label: Label
+var _material_paint_label: Label
+var _material_location: LineEdit
+var _material_mode := false
+var _material_channel: StringName = &"albedo"
+var _material_preview := MaterialPreview.new()
+var _material_gesture_target := ""
+var _material_gesture_node := ""
+var _material_selection := {}
+var _material_3d_active := false
+var _material_3d_segments := {}
+var _material_3d_channels := {}
 var _gradient_panel: VBoxContainer
 var _panel_host: PanelContainer
 var _layers_panel_root: PanelContainer
@@ -1309,6 +1332,7 @@ func _draw() -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if _material_panel and _material_panel.owns_input_focus(): return
 	if _palette_panel and _palette_panel.owns_input_focus():
 		return
 	if _panel_host and _panel_host.owns_chrome_focus():
@@ -1544,6 +1568,8 @@ func _restore_layer_session(state: Dictionary) -> bool:
 	_layer_thumbnail_cache.clear()
 	_syncing_layer_session = true
 	var restored: bool = _layer_session.restore_state(state)
+	if restored and _texture_3d_layer_coordinator:
+		_texture_3d_layer_coordinator.restore_material_export_records()
 	if restored and _canvas:
 		_canvas.set_display_compositor(
 			Callable(self, "_compose_active_layer_for_canvas"),
@@ -1552,6 +1578,7 @@ func _restore_layer_session(state: Dictionary) -> bool:
 	_syncing_layer_session = false
 	if restored:
 		_refresh_restored_3d_target_previews(previous_targets)
+		_refresh_material_3d_previews()
 		_refresh_layers_tree()
 		_apply_3d_object_group_visibility()
 	return restored
@@ -1587,6 +1614,8 @@ func _compose_active_layer_for_canvas(editable_image: Image) -> Image:
 	var target = _layer_session.get_active_target()
 	if not target or not target.has_method("composite_workspace"):
 		return editable_image.duplicate()
+	if _canvas.material_coverage_mode or _material_channel != &"albedo":
+		return _material_preview.composite(target, Rect2i(_canvas.get_workspace_origin(), editable_image.get_size()), _material_channel, _material_gesture_node, editable_image if _canvas.material_coverage_mode else null)
 	var workspace_origin: Vector2i = _canvas.get_workspace_origin() if _canvas and _canvas.has_method("get_workspace_origin") else Vector2i.ZERO
 	return target.composite_workspace(editable_image.get_size(), workspace_origin, editable_image)
 
@@ -1597,6 +1626,8 @@ func _compose_active_layer_region_for_canvas(region: Rect2i, editable_image: Ima
 	var target = _layer_session.get_active_target()
 	if not target or not target.has_method("composite_workspace_region"):
 		return editable_image.get_region(region)
+	if _canvas.material_coverage_mode or _material_channel != &"albedo":
+		return _material_preview.composite(target, Rect2i(region.position + _canvas.get_workspace_origin(), region.size), _material_channel, _material_gesture_node, editable_image if _canvas.material_coverage_mode else null)
 	var workspace_origin: Vector2i = _canvas.get_workspace_origin() if _canvas and _canvas.has_method("get_workspace_origin") else Vector2i.ZERO
 	return target.composite_workspace_region(
 		region,
@@ -1607,6 +1638,9 @@ func _compose_active_layer_region_for_canvas(region: Rect2i, editable_image: Ima
 
 
 func _get_canvas_output_image() -> Image:
+	if _material_channel != &"albedo" and _layer_session:
+		var target = _layer_session.get_active_target()
+		if target: return target.composite()
 	if not _canvas:
 		return null
 	if _canvas.has_method("get_document_display_image_copy"):
@@ -1660,7 +1694,7 @@ func _sync_canvas_to_active_layer(
 		return false
 	var prepared_display: Image
 	var prepared_texture: ImageTexture
-	if fast_3d_target_switch:
+	if fast_3d_target_switch and _material_channel == &"albedo":
 		var cached_display: Variant = _paint_3d_target_display_cache.get(target.target_id)
 		if cached_display is Image and not cached_display.is_empty():
 			prepared_display = cached_display
@@ -1687,6 +1721,9 @@ func _sync_canvas_to_active_layer(
 	else:
 		_canvas.clear_eraser_restore_image()
 	var selected_layer = target.get_selected_layer()
+	if _material_panel:
+		_material_panel.select_layer(selected_layer, not target.is_node_effectively_locked(target.selected_layer_id), not _auto_layer_syncing)
+		if selected_layer and selected_layer.is_material_layer() and not _auto_layer_syncing: _set_material_mode(true)
 	_canvas.text_editing_enabled = selected_layer != null and selected_layer.is_editable_layer() and not target.is_node_effectively_locked(target.selected_layer_id)
 	_canvas.gradient_editing_enabled = selected_layer != null and selected_layer.is_editable_layer() and not target.is_node_effectively_locked(target.selected_layer_id)
 	_canvas.editing_enabled = not target.is_node_effectively_locked(target.selected_layer_id) and not (selected_layer and selected_layer.is_editable_layer())
@@ -1754,7 +1791,13 @@ func _sync_active_3d_uv_overlay() -> void:
 	if not _canvas:
 		return
 	if _texture_3d_session and _texture_3d_session.has_active_session():
-		_canvas.set_uv_overlay_data(_texture_3d_session.uv_edges, _texture_3d_session.uv_vertices)
+		var source: StandardMaterial3D = _texture_3d_session.material
+		var overlay: Dictionary = preload("res://addons/GDDraw/gddraw_uv_overlay.gd").texture_overlay(
+			_texture_3d_session.uv_edges, _texture_3d_session.uv_vertices,
+			Vector2(source.uv1_scale.x, source.uv1_scale.y) if source else Vector2.ONE,
+			Vector2(source.uv1_offset.x, source.uv1_offset.y) if source else Vector2.ZERO,
+			source.texture_repeat if source else false)
+		_canvas.set_uv_overlay_data(overlay.edges, overlay.vertices)
 		_canvas.uv_overlay_visible = _canvas_mode_3d and _uv_overlay_toggle and _uv_overlay_toggle.button_pressed
 	else:
 		_canvas.clear_uv_overlay_data()
@@ -2531,6 +2574,41 @@ func _build_options_bar() -> void:
 	_brush_options = HBoxContainer.new()
 	_brush_options.add_theme_constant_override("separation", 6)
 	options_bar.add_child(_brush_options)
+	_material_mode_control = HBoxContainer.new()
+	_material_mode_control.add_theme_constant_override("separation", 0)
+	_material_color_label = Label.new()
+	_material_color_label.text = "Color"
+	_material_mode_control.add_child(_material_color_label)
+	_material_mode_button = CheckButton.new()
+	_material_mode_button.tooltip_text = "Switch between Color and Material painting"
+	_material_mode_button.toggled.connect(_set_material_mode)
+	_material_mode_control.add_child(_material_mode_button)
+	_material_paint_label = Label.new()
+	_material_paint_label.text = "Material"
+	_material_mode_control.add_child(_material_paint_label)
+	var mode_separator := VSeparator.new()
+	mode_separator.custom_minimum_size.x = 12
+	_material_mode_control.add_child(mode_separator)
+	_brush_options.add_child(_material_mode_control)
+	_material_strength_control = HBoxContainer.new()
+	_material_strength_control.add_theme_constant_override("separation", 6)
+	var strength_label := Label.new()
+	strength_label.text = "Strength"
+	_material_strength_control.add_child(strength_label)
+	_material_strength = SpinBox.new()
+	_material_strength.min_value = 0
+	_material_strength.max_value = 100
+	_material_strength.step = 1
+	_material_strength.value = 100
+	_material_strength.suffix = "%"
+	_material_strength.custom_minimum_size.x = 76
+	_material_strength.tooltip_text = "Material coverage strength for Brush, Eraser, and Fill"
+	_apply_preferences_spinbox_style(_material_strength)
+	_material_strength.value_changed.connect(func(value): _canvas.material_strength = value / 100.0)
+	_material_strength_control.add_child(_material_strength)
+	_material_strength_separator = _add_tool_options_separator(_material_strength_control, "Material Strength Separator")
+	_brush_options.add_child(_material_strength_control)
+	_material_strength_control.hide()
 
 	_color_set = HBoxContainer.new()
 	_color_set.name = "Shared Color Set"
@@ -3312,11 +3390,32 @@ func _build_layers_panel(parent: Container) -> void:
 	_palette_panel.save_button.focus_mode = Control.FOCUS_ALL
 	_palette_panel.configure(_get_editor_settings(), _get_palette_dir())
 	_register_panel_menu_icon(_palette_panel.menu)
+	for button in [_palette_panel.new_button, _palette_panel.save_button, _palette_panel.menu]:
+		_apply_flat_icon_button_style(button)
 	_palette_panel.color_requested.connect(_on_palette_color_requested)
 	var palette_button := _make_icon_button("palette_0.svg", "Palettes", true, "palette_1.svg")
 	_panel_host.register_panel("palettes", "Palettes", palette_button.icon,
 		_palette_panel, Vector2(160, 100), palette_button)
 	_palette_panel.set_colors(_foreground_color_picker.color, _background_color_picker.color)
+	_material_panel = MaterialPanel.new()
+	_material_panel.style_details(GDDrawCanvasControl.CANVAS_AREA_BACKGROUND_COLOR, _layers_content_background_color)
+	_configure_icon_button(_material_panel.new_button, "plus_0.svg", "New Material")
+	_configure_icon_button(_material_panel.settings_button, "settings_0.svg", "Selected material settings and channel previews")
+	_material_panel.settings_button.set_meta("active_icon_name", "settings_1.svg")
+	_material_panel.settings_button.toggled.connect(_on_toggle_button_icon_toggled.bind(_material_panel.settings_button))
+	_sync_material_checker_colors()
+	_register_panel_menu_icon(_material_panel.menu)
+	for button in [_material_panel.new_button, _material_panel.settings_button, _material_panel.menu]:
+		_apply_flat_icon_button_style(button)
+		button.focus_mode = Control.FOCUS_ALL
+	_material_panel.configure(_get_editor_settings(), _plugin.get_editor_interface().get_resource_previewer() if _plugin else null)
+	_material_panel.material_chosen.connect(func(): _set_material_mode(true))
+	_material_panel.replace_requested.connect(_replace_selected_material)
+	_material_panel.export_requested.connect(_show_material_export_review)
+	_material_panel.placement_requested.connect(_apply_selected_material_placement)
+	_material_panel.filesystem_refresh_requested.connect(_request_resource_filesystem_scan)
+	var material_button := _make_icon_button("material_0.svg", "Materials", true, "material_1.svg")
+	_panel_host.register_panel("materials", "Materials", material_button.icon, _material_panel, Vector2(240, 200), material_button)
 	_gradient_panel = GradientPanel.new()
 	_configure_icon_button(_gradient_panel.add_button, "plus_0.svg", "Add gradient stop")
 	_configure_icon_button(_gradient_panel.duplicate_button, "copy_0.svg", "Duplicate selected stop")
@@ -3677,6 +3776,7 @@ func _append_layer_node_tree_item(
 	item.set_text(0, _get_layer_tree_display_text(row_name))
 	item.set_text_overrun_behavior(0, TextServer.OVERRUN_TRIM_ELLIPSIS)
 	item.set_tooltip_text(0, "%s (%s)" % [row_name, "editable text layer" if node.is_text_layer() else ("editable gradient layer" if node.is_gradient_layer() else ("paint layer" if node.is_paint_layer() else "layer group"))])
+	if node.is_material_layer(): item.set_tooltip_text(0, "%s (material layer; use Material mode to edit coverage)" % row_name)
 	var hierarchy_selected := _layers_context_matches(metadata, selection)
 	var effectively_locked: bool = target.is_node_effectively_locked(node.id)
 	var inherited_locked: bool = target.is_node_locked_by_ancestor(node.id)
@@ -3747,6 +3847,7 @@ func _get_layer_thumbnail_texture(target, node) -> Texture2D:
 	var decorated := Image.create_empty(LAYER_THUMBNAIL_SIZE + 12, LAYER_THUMBNAIL_SIZE, false, Image.FORMAT_RGBA8)
 	decorated.blit_rect(thumbnail, Rect2i(Vector2i.ZERO, thumbnail.get_size()), Vector2i(12, 0))
 	var type_icon := _get_layer_tree_icon("type_0.svg" if node.is_text_layer() else ("gradient_0.svg" if node.is_gradient_layer() else ("folder_1.svg" if node.is_group() else "pencil_0.svg")), 10)
+	if node.is_material_layer(): type_icon = _get_godot_layer_icon("StandardMaterial3D.svg", 10)
 	var marker: Image = type_icon.get_image() if type_icon else null
 	if marker:
 		if marker.is_compressed(): marker.decompress()
@@ -3766,6 +3867,8 @@ func _make_layer_thumbnail_cache_key(target, node) -> String:
 func _append_layer_thumbnail_cache_key(parts: PackedStringArray, target_id: String, node) -> void:
 	parts.push_back(str(node.id))
 	parts.push_back("kind=" + str(node.kind))
+	parts.push_back(var_to_str(node.albedo_tint))
+	parts.push_back(str(node.albedo_opaque))
 	parts.push_back(str(node.visible))
 	parts.push_back(str(node.opacity))
 	parts.push_back("revision=" + str(_layer_thumbnail_revisions.get(target_id + ":" + str(node.id), 0)))
@@ -5075,6 +5178,27 @@ func _save_object_context_textures(context: Dictionary) -> void:
 	_show_3d_batch_save_dialog(SessionTransition.NONE, target_ids, true, true)
 
 
+func _show_material_export_review() -> void:
+	if _has_coordinated_3d_hierarchy():
+		_show_3d_batch_save_dialog(SessionTransition.NONE, PackedStringArray(), true, false, true)
+		return
+	if _batch_texture_save_stage != BatchTextureSaveStage.IDLE or not _layer_session: return
+	_prepare_layer_operation()
+	var target = _layer_session.get_active_target()
+	if not target or not target.has_material_layers():
+		_set_status("Paint a Material layer before exporting a material.")
+		return
+	if _layer_session.session_kind != "2d":
+		_set_status("Reattach this 3D project to its scene before exporting its material.")
+		return
+	_batch_texture_save_rows = [{"target_id": target.target_id, "target": target, "label": target.label, "source_path": "Export six textures and a material; no scene assignment", "material_surface": true, "export_only": true, "included": true, "dirty": true, "action": _save_3d_batch_dialog.ACTION_MATERIAL, "destination": MaterialExport.suggest_destination(target, {})}]
+	_batch_texture_save_context = {"transition": SessionTransition.NONE, "export_only": true}
+	_save_3d_batch_dialog.title = "Export Material"
+	_save_3d_batch_dialog.set_plan(_batch_texture_save_rows, true, true, true, _layer_document_path if not _layer_document_path.is_empty() else _get_default_save_dir().path_join("material_artwork.gddraw"), false)
+	_validate_3d_batch_save_dialog()
+	_save_3d_batch_dialog.call_deferred("popup_centered", Vector2i(940, 700))
+
+
 func _show_3d_batch_save_dialog(
 	transition := SessionTransition.NONE,
 	target_filter := PackedStringArray(),
@@ -5150,6 +5274,7 @@ func _build_3d_batch_save_plan(
 	var dirty_ids: PackedStringArray = _texture_3d_layer_coordinator.get_dirty_target_ids(active_image)
 	var used_destinations := {}
 	for target in _layer_session.paint_targets:
+		var material_surface: bool = target.binding.get("material_surface", false)
 		var target_id: String = target.target_id
 		if not target_filter.is_empty() and not target_filter.has(target_id):
 			continue
@@ -5162,9 +5287,10 @@ func _build_3d_batch_save_plan(
 		var previous: Dictionary = previous_by_target.get(target_id, {})
 		var original_path := str(texture_session.texture_path).strip_edges()
 		var default_action: int = _save_3d_batch_dialog.ACTION_SAVE_AS
+		if material_surface: default_action = _save_3d_batch_dialog.ACTION_MATERIAL
 		var save_as_destination := str(previous.get("save_as_destination", "")).strip_edges()
 		if save_as_destination.is_empty():
-			save_as_destination = _make_3d_batch_default_texture_path(target, used_destinations, original_path)
+			save_as_destination = MaterialExport.suggest_destination(target, used_destinations) if material_surface else _make_3d_batch_default_texture_path(target, used_destinations, original_path)
 		var destination := str(previous.get(
 			"destination",
 			original_path if default_action == _save_3d_batch_dialog.ACTION_SAVE else save_as_destination
@@ -5175,6 +5301,7 @@ func _build_3d_batch_save_plan(
 		used_destinations[save_as_destination.to_lower()] = true
 		var source_key := str(target.binding.get("source_key", "")).strip_edges()
 		var row := {
+			"material_surface": material_surface,
 			"target_id": target_id,
 			"target": target,
 			"session": texture_session,
@@ -5189,6 +5316,12 @@ func _build_3d_batch_save_plan(
 			"status": str(previous.get("status", "Changed" if dirty else "Unchanged")),
 			"status_error": bool(previous.get("status_error", false)),
 		}
+		if material_surface:
+			row["action"] = _save_3d_batch_dialog.ACTION_MATERIAL
+			var bindings := PackedStringArray()
+			for member in _texture_3d_layer_coordinator.target_members.get(target_id, []):
+				bindings.append("%s (slot %d)" % [str(member.descriptor.get("source_key", "")), int(member.session.material_slot)])
+			row["source_path"] = "Assign a new material to: " + ", ".join(bindings)
 		if previous.has("thumbnail"):
 			row["thumbnail"] = previous["thumbnail"]
 		else:
@@ -5293,17 +5426,39 @@ func _validate_3d_batch_save_dialog() -> bool:
 				or normalized.get_extension().to_lower() not in ["png", "jpg", "jpeg", "webp"]
 			):
 				error = "Existing texture has no writable image path. Choose Save As & Reassign."
+		elif action == _save_3d_batch_dialog.ACTION_MATERIAL:
+			normalized = StoragePaths.normalize_path(destination)
 		else:
 			normalized = _normalize_png_path(destination)
 		if action == _save_3d_batch_dialog.ACTION_SAVE_AS and normalized.is_empty():
 			error = "Choose a PNG destination inside res://."
 		elif action == _save_3d_batch_dialog.ACTION_SAVE_AS and normalized == original_path.replace("\\", "/"):
 			error = "Save As must use a different destination."
+		var paint_target = _layer_session.get_target(target_id) if _layer_session else null
+		if row.get("export_only", false):
+			error = MaterialExport.validate_destination(normalized)
+			if not paint_target or _layer_session.session_kind != "2d" or action != _save_3d_batch_dialog.ACTION_MATERIAL:
+				error = "The 2D material export target is no longer available."
+		elif paint_target and paint_target.binding.get("material_surface", false):
+			if action != _save_3d_batch_dialog.ACTION_MATERIAL:
+				error = "Material surfaces require Export & Assign Material."
+			else:
+				error = MaterialExport.validate_destination(normalized)
+				if error.is_empty(): error = MaterialExport.validate_target(paint_target, _texture_3d_layer_coordinator.target_members.get(target_id, []))
+		elif action == _save_3d_batch_dialog.ACTION_MATERIAL:
+			error = "This target has not been converted for Material painting."
+		if paint_target and paint_target.binding.get("material_partition", false) and action == _save_3d_batch_dialog.ACTION_SAVE:
+			error = "This surface has an independent stack but shares its source texture. Use Save As & Reassign or material export."
 		if error.is_empty() and not StoragePaths.is_writable_project_path(normalized):
 			error = "Destination must remain outside the GDDraw plugin package."
 		var destination_key := normalized.to_lower()
 		if error.is_empty() and destinations.has(destination_key):
 			error = "Another selected texture uses this destination."
+		if error.is_empty() and action == _save_3d_batch_dialog.ACTION_MATERIAL:
+			for output in MaterialExport.output_paths(normalized).values():
+				if destinations.has(str(output).to_lower()): error = "Another selected output uses " + str(output)
+			if error.is_empty():
+				for output in MaterialExport.output_paths(normalized).values(): destinations[str(output).to_lower()] = target_id
 		if error.is_empty():
 			destinations[destination_key] = target_id
 			row["destination"] = normalized
@@ -5331,7 +5486,7 @@ func _validate_3d_batch_save_dialog() -> bool:
 		errors.push_back("Select at least one texture or the hierarchy layer document.")
 	_save_3d_batch_dialog.get_ok_button().disabled = not errors.is_empty()
 	_save_3d_batch_dialog.set_status(
-		"Ready to save %d texture%s." % [selected_count, "" if selected_count == 1 else "s"]
+		"Ready to save %d output%s." % [selected_count, "" if selected_count == 1 else "s"]
 		if errors.is_empty()
 		else errors[0]
 	)
@@ -5400,6 +5555,7 @@ func _on_layers_lock_toggled(_enabled: bool) -> void:
 
 
 func _prepare_layer_operation() -> void:
+	if not _material_gesture_node.is_empty(): _finish_material_gesture()
 	if not _auto_layer_before.is_empty() and _canvas:
 		_canvas._end_stroke()
 		_canvas.cancel_surface_shape_preview()
@@ -5425,6 +5581,7 @@ func _refresh_layer_composite() -> void:
 	var target = _layer_session.get_active_target()
 	if target:
 		var node = target.get_selected_layer()
+		if _material_panel: _material_panel.select_layer(node, not target.is_node_effectively_locked(target.selected_layer_id), false)
 		_canvas.text_editing_enabled = node != null and node.is_editable_layer() and not target.is_node_effectively_locked(target.selected_layer_id)
 		_canvas.gradient_editing_enabled = node != null and node.is_editable_layer() and not target.is_node_effectively_locked(target.selected_layer_id)
 		_canvas.editing_enabled = not target.is_node_effectively_locked(target.selected_layer_id) and not (node and node.is_editable_layer())
@@ -6986,6 +7143,27 @@ func _build_settings_menu() -> void:
 		_palette_location_dialog.current_dir = _font_directory_dialog_path(_get_palette_dir())
 		_palette_location_dialog.popup_centered_ratio(0.75))
 	palette_row.add_child(palette_browse)
+	var material_section := _add_preferences_section(files_tab, "Materials", "Project materials and subfolders are scanned alongside bundled materials in res://addons/GDDraw/resources/materials. New materials are saved in the project folder.")
+	var material_row := _add_preferences_control_row(material_section)
+	_material_location = LineEdit.new()
+	_material_location.text = _get_material_dir()
+	_material_location.placeholder_text = MaterialPanel.Library.DEFAULT_FOLDER
+	_material_location.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_apply_preferences_line_edit_style(_material_location)
+	_material_location.text_submitted.connect(_apply_material_location)
+	_material_location.focus_exited.connect(func(): _apply_material_location(_material_location.text))
+	material_row.add_child(_material_location)
+	var material_browse := _make_icon_button("folder-open_0.svg", "Choose the material folder")
+	var material_dialog := FileDialog.new()
+	material_dialog.access = FileDialog.ACCESS_RESOURCES
+	material_dialog.file_mode = FileDialog.FILE_MODE_OPEN_DIR
+	material_dialog.title = "Material Folder"
+	material_dialog.dir_selected.connect(_apply_material_location)
+	add_child(material_dialog)
+	material_browse.pressed.connect(func():
+		material_dialog.current_dir = _get_material_dir()
+		material_dialog.popup_centered_ratio(0.75))
+	material_row.add_child(material_browse)
 	var visibility_row := _add_preferences_control_row(palette_section)
 	var visibility_label := Label.new()
 	visibility_label.text = "Show palette files in Godot's FileSystem"
@@ -10210,6 +10388,7 @@ func _on_swap_colors_pressed() -> void:
 
 
 func _on_palette_color_requested(color: Color, background: bool) -> void:
+	if _material_mode: _set_material_mode(false)
 	if background:
 		_set_background_color(color)
 	else:
@@ -11593,6 +11772,7 @@ func _on_checker_light_changed(color: Color) -> void:
 	if not _canvas:
 		return
 	_canvas.checker_color_light = color
+	_sync_material_checker_colors()
 	var editor_settings := _get_editor_settings()
 	if editor_settings:
 		editor_settings.set_project_metadata(SETTINGS_SECTION, CHECKER_LIGHT_KEY, _canvas.checker_color_light)
@@ -11602,6 +11782,7 @@ func _on_checker_dark_changed(color: Color) -> void:
 	if not _canvas:
 		return
 	_canvas.checker_color_dark = color
+	_sync_material_checker_colors()
 	var editor_settings := _get_editor_settings()
 	if editor_settings:
 		editor_settings.set_project_metadata(SETTINGS_SECTION, CHECKER_DARK_KEY, _canvas.checker_color_dark)
@@ -11612,6 +11793,7 @@ func _reset_checker_colors() -> void:
 		return
 	_canvas.checker_color_light = DEFAULT_CHECKER_LIGHT_COLOR
 	_canvas.checker_color_dark = DEFAULT_CHECKER_DARK_COLOR
+	_sync_material_checker_colors()
 	if _checker_light_picker:
 		_checker_light_picker.color = _canvas.checker_color_light
 	if _checker_dark_picker:
@@ -11620,6 +11802,12 @@ func _reset_checker_colors() -> void:
 	if editor_settings:
 		editor_settings.set_project_metadata(SETTINGS_SECTION, CHECKER_LIGHT_KEY, _canvas.checker_color_light)
 		editor_settings.set_project_metadata(SETTINGS_SECTION, CHECKER_DARK_KEY, _canvas.checker_color_dark)
+
+
+func _sync_material_checker_colors() -> void:
+	if not _material_panel or not _canvas: return
+	_material_panel.selected_preview.set_checker_colors(_canvas.checker_color_light, _canvas.checker_color_dark)
+	_material_panel.editor.preview.set_checker_colors(_canvas.checker_color_light, _canvas.checker_color_dark)
 
 
 func _zoom_in() -> void:
@@ -11692,12 +11880,18 @@ func _on_canvas_size_changed(canvas_size: Vector2i) -> void:
 
 
 func _is_canvas_resize_locked() -> bool:
-	return _texture_3d_session != null and _texture_3d_session.has_active_session()
+	return _active_target_has_materials() or (_texture_3d_session != null and _texture_3d_session.has_active_session())
+
+
+func _active_target_has_materials() -> bool:
+	var target = _layer_session.get_active_target() if _layer_session else null
+	return target != null and target.has_material_layers()
 
 
 func _update_canvas_resize_control_availability() -> void:
 	var resize_locked := _is_canvas_resize_locked()
 	var tooltip := CANVAS_RESIZE_LOCK_TOOLTIP if resize_locked else ""
+	if _active_target_has_materials(): tooltip = "Canvas sizing for Material layers is not available yet."
 	if _canvas_width:
 		_canvas_width.editable = not resize_locked
 		_canvas_width.tooltip_text = tooltip if resize_locked else "Canvas width in pixels"
@@ -11722,7 +11916,7 @@ func _reject_locked_canvas_resize() -> bool:
 	if not _is_canvas_resize_locked():
 		return false
 	_update_canvas_resize_control_availability()
-	_set_status(CANVAS_RESIZE_LOCK_STATUS)
+	_set_status("Canvas sizing for Material layers is not available yet." if _active_target_has_materials() else CANVAS_RESIZE_LOCK_STATUS)
 	return true
 
 
@@ -11927,13 +12121,195 @@ func _open_selected_gradient_layer() -> void:
 		_gradient_reverse_control.set_pressed_no_signal(_canvas.gradient_reverse)
 		_gradient_loading = false
 
+func _set_material_mode(enabled: bool) -> void:
+	if _material_3d_active: _resolve_3d_brush_gesture(false)
+	if not _material_gesture_node.is_empty(): _finish_material_gesture()
+	_material_mode = enabled
+	if _canvas: _canvas.material_paint_mode = enabled
+	if _material_mode_button: _material_mode_button.set_pressed_no_signal(enabled)
+	if _material_color_label:
+		_material_color_label.modulate = Color(0.55, 0.55, 0.55) if enabled else Color.WHITE
+		_material_paint_label.modulate = Color.WHITE if enabled else Color(0.55, 0.55, 0.55)
+	if enabled and _panel_host: _panel_host.activate_panel("materials")
+	if not enabled: _set_material_channel(&"albedo")
+	_update_tool_options_visibility()
+
+
+func _set_material_channel(channel: StringName) -> void:
+	if _material_3d_active: _resolve_3d_brush_gesture(false)
+	if not _material_gesture_node.is_empty(): _finish_material_gesture()
+	if _layer_session and _layer_session.session_kind == "3d" and not _layer_session.get_active_target().binding.get("material_surface", false) and channel != &"albedo":
+		_set_status("Paint a material stroke to initialize the surface channels first.")
+		channel = &"albedo"
+	_material_channel = channel
+	if channel != &"albedo":
+		_material_mode = true
+		if _canvas: _canvas.material_paint_mode = true
+		if _material_mode_button: _material_mode_button.set_pressed_no_signal(true)
+	if _canvas: _canvas._refresh_display_texture()
+	_update_tool_options_visibility()
+
+
+func _prepare_material_gesture(tool: int) -> bool:
+	if not _material_gesture_node.is_empty(): return true
+	var target = _layer_session.get_active_target()
+	var node = target.get_selected_layer() if target else null
+	if not node or target.is_node_effectively_locked(node.id): return false
+	var ancestor = node
+	while ancestor:
+		if not ancestor.visible:
+			_set_status("Show this layer and its parent groups before painting material coverage.")
+			return false
+		var parent: String = target.get_node_location(ancestor.id).get("parent_group_id", "")
+		ancestor = target.find_node(parent) if not parent.is_empty() else null
+	if tool == GDDrawCanvasControl.ToolMode.ERASER and not node.is_material_layer():
+		_set_status("Select a Material layer to erase its coverage.")
+		return false
+	if not _material_panel or _material_panel.chosen.is_empty(): return false
+	var surface := {}
+	if _layer_session.session_kind == "3d" and not target.binding.get("material_surface", false):
+		if not _texture_3d_layer_coordinator:
+			_set_status("Import this surface through the 3D hierarchy picker before Material painting.")
+			return false
+		surface = Material3DSupport.inspect_members(_texture_3d_layer_coordinator.target_members.get(target.target_id, []))
+		if not surface.get("ok", false):
+			_set_status(str(surface.message))
+			return false
+	var choice: Dictionary = _material_panel.chosen
+	var placement: Dictionary = _material_panel.placement()
+	if not _material_3d_active: _auto_layer_before = _layer_session.capture_state()
+	if not surface.is_empty():
+		if not Material3DSupport.convert(target, surface): return false
+		_texture_3d_layer_coordinator.restore_material_export_records()
+		_set_preview_light_enabled(true, false)
+	var fill_reference: Image = target.composite() if tool == GDDrawCanvasControl.ToolMode.FILL else null
+	var tint_group = target.get_albedo_effect_ancestor(node.id)
+	_material_selection = {"active": _canvas._has_selection, "rect": Rect2i(_canvas._selection_rect.position + _canvas.get_workspace_origin(), _canvas._selection_rect.size), "mask": _canvas._selection_mask}
+	var reuse: bool = tint_group == null and node.is_material_layer() and node.material_payload.get_source().get_fingerprint() == choice.source.get_fingerprint()
+	if reuse:
+		reuse = node.material_payload.uv_scale == placement.scale and node.material_payload.uv_offset == placement.offset and node.material_payload.repeat_texture == placement.repeat
+	if not reuse and tool != GDDrawCanvasControl.ToolMode.ERASER:
+		var mask := Image.create_empty(target.size.x, target.size.y, false, Image.FORMAT_R8)
+		var payload = MaterialPayload.create(choice.source, mask)
+		payload.name = str(choice.name)
+		payload.uv_scale = placement.scale
+		payload.uv_offset = placement.offset
+		payload.repeat_texture = placement.repeat
+		var location: Dictionary = target.get_node_location(node.id)
+		if tint_group: location = target.get_node_location(tint_group.id)
+		var id: String = target.add_material_layer(payload, location.parent_group_id, location.index)
+		if id.is_empty():
+			_auto_layer_before.clear()
+			return false
+		node = target.find_node(id)
+	_material_gesture_target = target.target_id
+	_material_gesture_node = node.id
+	_canvas.material_coverage_mode = true
+	_canvas.material_texture_repeat = bool(target.binding.get("material_texture_repeat", false))
+	if _layer_session.session_kind == "3d" and _texture_3d_session and _texture_3d_session.material:
+		_canvas.material_texture_repeat = _texture_3d_session.material.texture_repeat
+	_canvas.material_dirty_rect = Rect2i()
+	_canvas.material_preview_dirty_rect = Rect2i()
+	_canvas.material_fill_reference = fill_reference
+	_canvas.clear_eraser_restore_image()
+	_syncing_layer_session = true
+	_canvas.set_layer_workspace(MaterialPreview.workspace(node.material_payload.get_coverage_copy()), Vector2i.ZERO, target.size)
+	_syncing_layer_session = false
+	_restore_material_selection()
+	_canvas.editing_enabled = true
+	_canvas.text_editing_enabled = false
+	_canvas.gradient_editing_enabled = false
+	if not _material_3d_active:
+		_refresh_layers_tree()
+		call_deferred("_finish_auto_layer_if_idle")
+	return true
+
+
+func _restore_material_selection() -> void:
+	if _material_selection.is_empty(): return
+	_canvas._has_selection = _material_selection.active
+	_canvas._selection_rect = Rect2i(_material_selection.rect.position - _canvas.get_workspace_origin(), _material_selection.rect.size)
+	_canvas._selection_mask = _material_selection.mask
+
+
+func _clear_material_gesture() -> void:
+	_material_gesture_node = ""
+	_material_gesture_target = ""
+	if _canvas:
+		_canvas.material_coverage_mode = false
+		_canvas.material_texture_repeat = false
+		_canvas.material_fill_reference = null
+
+
+func _finish_material_gesture() -> void:
+	if _material_3d_active:
+		_resolve_3d_brush_gesture(false)
+		return
+	if _canvas._is_drawing: _canvas._end_stroke()
+	_finish_auto_layer_if_idle()
+
+
+func _commit_material_gesture() -> void:
+	var target = _layer_session.get_target(_material_gesture_target)
+	if not target or not target.paint_material_coverage(_material_gesture_node, _canvas._image, _canvas.material_dirty_rect):
+		call_deferred("_finish_auto_layer_if_idle")
+		return
+	var before := _auto_layer_before
+	_auto_layer_before = {}
+	_clear_material_gesture()
+	_push_layer_session_state_undo(before)
+	_auto_layer_syncing = true
+	_sync_canvas_to_active_layer(true)
+	_auto_layer_syncing = false
+	_restore_material_selection()
+	_material_selection.clear()
+	_refresh_layers_tree()
+	_update_selection_action_buttons()
+	_set_status("Material coverage updated across all surface channels. Viewing " + str(_material_channel) + ".")
+	_sync_3d_paint_texture()
+
+
+func _replace_selected_material() -> void:
+	_prepare_layer_operation()
+	var target = _layer_session.get_active_target() if _layer_session else null
+	var node = target.get_selected_layer() if target else null
+	if not node or not node.is_material_layer() or _material_panel.chosen.is_empty(): return
+	var before: Dictionary = _layer_session.capture_state()
+	if node.material_payload.get_source().get_fingerprint() == _material_panel.chosen.source.get_fingerprint(): return
+	if not target.replace_material_source(node.id, _material_panel.chosen.source): return
+	_push_layer_session_state_undo(before)
+	_sync_canvas_to_active_layer()
+	_refresh_layers_tree()
+	_set_status("Material replaced; coverage and placement preserved.")
+	_sync_3d_paint_texture()
+
+
+func _apply_selected_material_placement() -> void:
+	_prepare_layer_operation()
+	var target = _layer_session.get_active_target() if _layer_session else null
+	if not target: return
+	var placement := _material_panel.draft_placement()
+	var before: Dictionary = _layer_session.capture_state()
+	if not target.set_material_placement(target.selected_layer_id, placement.scale, placement.offset, placement.repeat): return
+	_push_layer_session_state_undo(before)
+	_sync_canvas_to_active_layer()
+	_refresh_layers_tree()
+	_set_status("Material placement updated; coverage preserved.")
+	_sync_3d_paint_texture()
+
+
 func _prepare_drawing_layer(tool: int) -> bool:
 	if not _layer_session or not _canvas: return false
+	if _material_mode and tool in [GDDrawCanvasControl.ToolMode.BRUSH, GDDrawCanvasControl.ToolMode.ERASER, GDDrawCanvasControl.ToolMode.FILL]:
+		return _prepare_material_gesture(tool)
 	var target = _layer_session.get_active_target()
 	var node = target.get_selected_layer() if target else null
 	if not node or target.is_node_effectively_locked(node.id): return false
 	if not node.is_editable_layer(): return true
 	if tool == GDDrawCanvasControl.ToolMode.ERASER:
+		if node.is_material_layer():
+			_set_status("Choose Material mode to erase material coverage, or select a Paint layer to erase colors.")
+			return false
 		_set_status("Select a paint layer or rasterize this layer before erasing pixels.")
 		return false
 	if tool == GDDrawCanvasControl.ToolMode.TEXT and (node.is_text_layer() or _text_default_new_layer):
@@ -11966,16 +12342,25 @@ func _prepare_drawing_layer(tool: int) -> bool:
 func _finish_auto_layer_if_idle() -> void:
 	if _auto_layer_before.is_empty() or not is_instance_valid(_canvas): return
 	if _canvas._is_drawing or _canvas._is_shape_previewing or _canvas.has_text_draft() or _canvas._gradient_base: return
+	var material_was_active := not _material_gesture_node.is_empty()
+	if material_was_active: _material_3d_channels.clear()
+	_clear_material_gesture()
 	var before := _auto_layer_before
 	_auto_layer_before = {}
 	_layer_session.restore_state(before)
 	_auto_layer_syncing = true
 	_sync_canvas_to_active_layer()
 	_auto_layer_syncing = false
+	if material_was_active:
+		_restore_material_selection()
+		_material_selection.clear()
 	_refresh_layers_tree()
 	_sync_3d_paint_texture()
 
 func _on_stroke_committed(previous_image: Image) -> void:
+	if _canvas.material_coverage_mode:
+		_commit_material_gesture()
+		return
 	_refresh_canvas_visible_pixels_state()
 	if not _dropped_layer_import_context.is_empty():
 		_update_selection_action_buttons()
@@ -11996,6 +12381,9 @@ func _on_stroke_committed(previous_image: Image) -> void:
 
 
 func _on_canvas_image_changed(image: Image) -> void:
+	if _canvas and _canvas.material_coverage_mode:
+		if _layer_session and _layer_session.session_kind == "3d": _paint_3d_live_texture_refresh_pending = true
+		return
 	if not _syncing_layer_session and _layer_session and _layer_session.has_method("get_active_target"):
 		var target = _layer_session.get_active_target()
 		if target:
@@ -12060,6 +12448,15 @@ func _process_canvas_hover_uv(uv: Vector2, has_hover: bool) -> void:
 
 func _on_3d_paint_uv_started(hit: Dictionary) -> bool:
 	_resolve_3d_brush_gesture(false)
+	if _material_mode and _canvas and _canvas.active_tool in [GDDrawCanvasControl.ToolMode.BRUSH, GDDrawCanvasControl.ToolMode.ERASER]:
+		if not _texture_3d_layer_coordinator or not _is_3d_brush_hit_allowed(hit): return false
+		_material_3d_active = true
+		_paint_3d_gesture_before = _layer_session.capture_state()
+		_paint_3d_gesture_binding = _active_3d_binding_key
+		var accepted := _begin_3d_paint_hit(hit)
+		if not accepted: _resolve_3d_brush_gesture(true)
+		else: _remember_3d_gesture_source()
+		return accepted
 	var continuous: bool = _canvas and _canvas.active_tool in [GDDrawCanvasControl.ToolMode.BRUSH, GDDrawCanvasControl.ToolMode.ERASER]
 	if continuous and _layer_session and _texture_3d_layer_coordinator:
 		if not _is_3d_brush_hit_allowed(hit):
@@ -12102,13 +12499,17 @@ func _begin_3d_paint_hit(hit: Dictionary) -> bool:
 	_canvas.begin_uv_triangle_stroke(
 		hit.get("texture_uv", hit.get("uv", Vector2.ZERO)),
 		hit.get("texture_triangle_uvs", hit.get("triangle_uvs", PackedVector2Array())),
-		_get_3d_gesture_original_image(str(hit.get("target_id", "")))
+		null if _material_3d_active else _get_3d_gesture_original_image(str(hit.get("target_id", ""))),
+		bool(hit.get("texture_repeat", false))
 	)
 	_paint_3d_last_stroke_hit = hit.duplicate(true)
 	return _canvas.active_tool in [GDDrawCanvasControl.ToolMode.BRUSH, GDDrawCanvasControl.ToolMode.ERASER]
 
 
 func _on_3d_paint_uv_dragged(hit: Dictionary) -> void:
+	if _material_3d_active:
+		_drag_material_3d_stroke(hit)
+		return
 	if not _paint_3d_gesture_before.is_empty():
 		_drag_3d_brush_gesture(hit)
 		return
@@ -12122,12 +12523,7 @@ func _on_3d_paint_uv_dragged(hit: Dictionary) -> void:
 		if _shared_uv_paint_is_blocked(hit):
 			_paint_3d_last_stroke_hit.clear()
 			return
-		var connect_from_previous := _should_connect_3d_stroke_hits(_paint_3d_last_stroke_hit, hit)
-		_canvas.continue_uv_triangle_stroke(
-			hit.get("texture_uv", hit.get("uv", Vector2.ZERO)),
-			hit.get("texture_triangle_uvs", hit.get("triangle_uvs", PackedVector2Array())),
-			connect_from_previous
-		)
+		_continue_3d_canvas_stroke(hit)
 		_paint_3d_last_stroke_hit = hit.duplicate(true)
 
 
@@ -12326,6 +12722,95 @@ func _on_3d_paint_uv_finished() -> void:
 	_refresh_promoted_3d_preview_accessories()
 
 
+func _suspend_material_3d_stroke() -> void:
+	if not _canvas.material_coverage_mode or not _canvas.is_uv_stroke_active(): return
+	var target_id := _material_gesture_target
+	var target = _layer_session.get_target(target_id)
+	var state: Dictionary = _canvas.suspend_uv_triangle_stroke()
+	state["node_id"] = _material_gesture_node
+	state["dirty_rect"] = _canvas.material_dirty_rect
+	state["changed"] = bool(state.get("changed", false)) or bool(_material_3d_segments.get(target_id, {}).get("changed", false))
+	_sync_3d_paint_texture()
+	if target and state.changed:
+		target.paint_material_coverage(_material_gesture_node, _canvas._image, _canvas.material_dirty_rect)
+		# The channel images already include precisely the mask being committed.
+		# Promote them to the new revision instead of rebuilding on mouse release.
+		var channels: Dictionary = _material_3d_channels.get(target_id, {})
+		if not channels.is_empty():
+			channels["key"] = _material_surface_key(target)
+			channels["live"] = false
+	_material_3d_segments[target_id] = state
+	_paint_3d_target_display_cache[target_id] = target.composite() if target else null
+	_clear_material_gesture()
+	_material_selection.clear()
+
+
+func _drag_material_3d_stroke(hit: Dictionary) -> void:
+	if not _is_3d_brush_hit_allowed(hit):
+		_paint_3d_last_stroke_hit.clear()
+		return
+	var target_id := str(hit.get("target_id", ""))
+	var changed_binding: bool = target_id != _layer_session.active_target_id or str(hit.get("binding_key", "")) != _active_3d_binding_key
+	if changed_binding:
+		_suspend_material_3d_stroke()
+		if not _route_3d_hit_to_paint_target(hit): return
+		_remember_3d_gesture_source()
+		_paint_3d_last_stroke_hit.clear()
+	if not _prepare_material_gesture(_canvas.active_tool): return
+	var uv: Vector2 = hit.get("texture_uv", hit.get("uv", Vector2.ZERO))
+	var triangle: PackedVector2Array = hit.get("texture_triangle_uvs", hit.get("triangle_uvs", PackedVector2Array()))
+	if not _canvas.is_uv_stroke_active():
+		var state: Dictionary = _material_3d_segments.get(target_id, {}).duplicate()
+		_canvas.material_dirty_rect = state.get("dirty_rect", Rect2i())
+		_canvas.resume_uv_triangle_stroke(state, uv, triangle, null, bool(hit.get("texture_repeat", false)))
+	else:
+		_continue_3d_canvas_stroke(hit)
+	_paint_3d_last_stroke_hit = hit.duplicate(true)
+
+
+func _resolve_material_3d_stroke(cancel: bool, refresh_views: bool) -> bool:
+	_suspend_material_3d_stroke()
+	var before := _paint_3d_gesture_before
+	var binding := _paint_3d_gesture_binding if cancel else _active_3d_binding_key
+	var changed := false
+	for state in _material_3d_segments.values(): changed = changed or bool(state.get("changed", false))
+	_material_3d_active = false
+	_paint_3d_gesture_before = {}
+	_paint_3d_gesture_binding = ""
+	_paint_3d_gesture_sources.clear()
+	_paint_3d_last_stroke_hit.clear()
+	_paint_3d_drawing = false
+	_paint_3d_pending_motion = false
+	_clear_material_gesture()
+	_end_3d_soft_brush_stroke()
+	if cancel or not changed:
+		_material_3d_channels.clear()
+		if refresh_views: _restore_layer_session(before)
+		else: _layer_session.restore_state(before)
+	else:
+		# A target merely visited with zero strength must not retain its conversion
+		# or an empty new layer when another target in the gesture did change.
+		for original in before.get("paint_targets", []):
+			var target_id := str(original.get("target_id", ""))
+			var state: Dictionary = _material_3d_segments.get(target_id, {})
+			if not state.is_empty() and not state.get("changed", false):
+				var target = _layer_session.get_target(target_id)
+				if target: target.restore_state(original)
+		_push_layer_session_state_undo(before)
+	_material_3d_segments.clear()
+	_active_3d_binding_key = binding
+	if not refresh_views: return true
+	_auto_layer_syncing = true
+	_sync_canvas_to_active_layer()
+	_auto_layer_syncing = false
+	_sync_3d_paint_view(true)
+	_refresh_layers_tree()
+	_update_history_buttons()
+	_update_selection_action_buttons()
+	_set_active_3d_binding(binding, true)
+	return true
+
+
 func _get_3d_gesture_original_image(target_id: String) -> Image:
 	if _auto_3d_layers.has(target_id): return _auto_3d_layers[target_id].image
 	for target_state in _paint_3d_gesture_before.get("paint_targets", []):
@@ -12403,15 +12888,16 @@ func _drag_3d_brush_gesture(hit: Dictionary) -> void:
 	if not _canvas.is_uv_stroke_active():
 		var state: Dictionary = _paint_3d_gesture_segments.get(target_id, {})
 		_paint_3d_gesture_segments.erase(target_id)
-		_canvas.resume_uv_triangle_stroke(state, uv, triangle_uvs, _get_3d_gesture_original_image(target_id))
+		_canvas.resume_uv_triangle_stroke(state, uv, triangle_uvs, _get_3d_gesture_original_image(target_id), bool(hit.get("texture_repeat", false)))
 	else:
-		_canvas.continue_uv_triangle_stroke(uv, triangle_uvs, _should_connect_3d_stroke_hits(_paint_3d_last_stroke_hit, hit))
+		_continue_3d_canvas_stroke(hit)
 	_paint_3d_last_stroke_hit = hit.duplicate(true)
 
 
 # Release, cancellation and interruptions resolve one session transaction.
 # Segment handoff never emits stroke_committed or creates an undo entry.
 func _resolve_3d_brush_gesture(cancel: bool, refresh_views := true) -> bool:
+	if _material_3d_active: return _resolve_material_3d_stroke(cancel, refresh_views)
 	if _paint_3d_gesture_before.is_empty():
 		return false
 	_suspend_3d_brush_segment()
@@ -12724,25 +13210,54 @@ func _should_connect_3d_stroke_hits(previous_hit: Dictionary, current_hit: Dicti
 	var current_uvs: PackedVector2Array = current_hit.get("texture_triangle_uvs", current_hit.get("triangle_uvs", PackedVector2Array()))
 	if previous_uvs.size() != 3 or current_uvs.size() != 3:
 		return false
-	var continuous_vertices := 0
-	for left in range(3):
-		for right in range(3):
-			if previous_positions[left].distance_squared_to(current_positions[right]) <= 0.00000001:
-				if previous_uvs[left].distance_squared_to(current_uvs[right]) <= 0.0000000001:
-					continuous_vertices += 1
-				break
-	if continuous_vertices < 2:
-		return false
+	var shift := _3d_stroke_uv_shift(previous_hit, current_hit)
+	if not shift.is_finite(): return false
 	if not _canvas:
 		return true
 	var size: Vector2i = _canvas.get_canvas_size()
-	var previous_uv: Vector2 = previous_hit.get("texture_uv", previous_hit.get("uv", Vector2.ZERO))
+	var previous_uv: Vector2 = previous_hit.get("texture_uv", previous_hit.get("uv", Vector2.ZERO)) + shift
 	var current_uv: Vector2 = current_hit.get("texture_uv", current_hit.get("uv", Vector2.ZERO))
 	var texture_delta := Vector2(
 		(current_uv.x - previous_uv.x) * float(size.x),
 		(current_uv.y - previous_uv.y) * float(size.y)
 	).length()
 	return texture_delta <= maxf(16.0, float(maxi(1, _canvas.brush_size)) * 4.0)
+
+
+func _3d_stroke_uv_shift(previous: Dictionary, current: Dictionary) -> Vector2:
+	if int(previous.get("triangle_index", -1)) == int(current.get("triangle_index", -2)): return Vector2.ZERO
+	var a: PackedVector3Array = previous.get("triangle_positions", PackedVector3Array())
+	var b: PackedVector3Array = current.get("triangle_positions", PackedVector3Array())
+	var auv: PackedVector2Array = previous.get("texture_triangle_uvs", previous.get("triangle_uvs", PackedVector2Array()))
+	var buv: PackedVector2Array = current.get("texture_triangle_uvs", current.get("triangle_uvs", PackedVector2Array()))
+	if a.size() != 3 or b.size() != 3 or auv.size() != 3 or buv.size() != 3: return Vector2(INF, INF)
+	var repeating: bool = previous.get("texture_repeat", false) and current.get("texture_repeat", false)
+	var shift := Vector2(INF, INF)
+	var shared := 0
+	for left in range(3):
+		for right in range(3):
+			if a[left].distance_squared_to(b[right]) > 0.00000001: continue
+			var delta := buv[right] - auv[left]
+			var expected := delta.round() if repeating else Vector2.ZERO
+			if delta.distance_squared_to(expected) > 0.0000000001: return Vector2(INF, INF)
+			if shared > 0 and expected != shift: return Vector2(INF, INF)
+			shift = expected
+			shared += 1
+			break
+	return shift if shared >= 2 else Vector2(INF, INF)
+
+
+func _continue_3d_canvas_stroke(hit: Dictionary) -> void:
+	var connect := _should_connect_3d_stroke_hits(_paint_3d_last_stroke_hit, hit)
+	var shift := _3d_stroke_uv_shift(_paint_3d_last_stroke_hit, hit) if connect else Vector2.ZERO
+	var previous_triangle := PackedVector2Array()
+	if connect and hit.get("triangle_index", -1) != _paint_3d_last_stroke_hit.get("triangle_index", -1):
+		for uv in _paint_3d_last_stroke_hit.get("texture_triangle_uvs", PackedVector2Array()): previous_triangle.append(uv + shift)
+	_canvas.continue_uv_triangle_stroke(
+		hit.get("texture_uv", hit.get("uv", Vector2.ZERO)),
+		hit.get("texture_triangle_uvs", hit.get("triangle_uvs", PackedVector2Array())),
+		connect, bool(hit.get("texture_repeat", false)),
+		shift, previous_triangle)
 
 
 func _3d_triangles_share_edge(left: PackedVector3Array, right: PackedVector3Array) -> bool:
@@ -13035,7 +13550,7 @@ func _cancel_selection_or_preview() -> void:
 func _reject_locked_crop() -> bool:
 	if not _is_canvas_resize_locked():
 		return false
-	_set_status(CROP_LOCK_STATUS)
+	_set_status("Canvas sizing for Material layers is not available yet." if _active_target_has_materials() else CROP_LOCK_STATUS)
 	_sync_menu_state()
 	return true
 
@@ -13043,7 +13558,7 @@ func _reject_locked_crop() -> bool:
 func _reject_locked_scale() -> bool:
 	if not _is_canvas_resize_locked():
 		return false
-	_set_status(SCALE_LOCK_STATUS)
+	_set_status("Canvas sizing for Material layers is not available yet." if _active_target_has_materials() else SCALE_LOCK_STATUS)
 	_sync_menu_state()
 	return true
 
@@ -13059,6 +13574,11 @@ func _start_scale_image() -> void:
 func _start_context_texture_scale(target_ids: PackedStringArray) -> void:
 	if not _canvas or not _scale_image_dialog or target_ids.is_empty() or not _layer_session:
 		return
+	for target_id in target_ids:
+		var candidate = _layer_session.get_target(target_id)
+		if candidate and candidate.has_material_layers():
+			_set_status("Canvas sizing for Material layers is not available yet.")
+			return
 	var first_target = _layer_session.get_target(target_ids[0])
 	if not first_target:
 		return
@@ -13672,6 +14192,9 @@ func _cancel_layered_project_save() -> void:
 
 
 func _show_3d_texture_save_as(for_pending_transition: bool) -> void:
+	if _active_target_is_material_surface():
+		_show_3d_batch_save_dialog(_pending_session_transition if for_pending_transition else SessionTransition.NONE, PackedStringArray(), true, false, true)
+		return
 	if not _texture_3d_session or not _texture_3d_session.has_active_session():
 		_set_status("Start a 3D texture session before using texture Save As.")
 		return
@@ -15344,6 +15867,10 @@ func _on_3d_batch_save_confirmed() -> void:
 func _on_3d_batch_save_all_requested() -> void:
 	if _batch_texture_save_stage != BatchTextureSaveStage.IDLE:
 		return
+	if _batch_texture_save_context.get("export_only", false):
+		_save_3d_batch_dialog.select_all_rows()
+		_start_3d_batch_save(true)
+		return
 	_batch_texture_save_rows = _save_3d_batch_dialog.get_plan()
 	_batch_texture_save_show_unchanged = true
 	_batch_texture_save_force_all = true
@@ -15396,6 +15923,7 @@ func _start_3d_batch_save(_save_all: bool) -> void:
 			selected.push_back(row)
 	_batch_texture_save_context = {
 		"transition": int(_batch_texture_save_context.get("transition", SessionTransition.NONE)),
+		"export_only": bool(_batch_texture_save_context.get("export_only", false)),
 		"rows": selected,
 		"index": 0,
 		"success_count": 0,
@@ -15443,14 +15971,25 @@ func _advance_3d_batch_writes() -> void:
 	var target_id := str(row.get("target_id", ""))
 	var label := str(row.get("label", target_id))
 	var result: Dictionary
-	if not target or not texture_session or not texture_session.has_active_session():
+	if not target or (not row.get("export_only", false) and (not texture_session or not texture_session.has_active_session())):
 		result = {
 			GDDraw3DTextureSessionResource.STATUS: GDDraw3DTextureSessionResource.STATUS_ERROR,
 			GDDraw3DTextureSessionResource.MESSAGE: "The texture target is no longer active.",
 		}
 	else:
 		var image: Image = target.composite()
-		if int(row.get("action", _save_3d_batch_dialog.ACTION_SAVE)) == _save_3d_batch_dialog.ACTION_SAVE_AS:
+		if int(row.get("action", _save_3d_batch_dialog.ACTION_SAVE)) == _save_3d_batch_dialog.ACTION_MATERIAL:
+			result = MaterialExport.write_textures(target, str(row.get("destination", "")), _texture_3d_layer_coordinator.target_members.get(target_id, []) if _texture_3d_layer_coordinator else [], row.get("export_only", false))
+			if result.status == "ok":
+				var pending_imports: Array = _batch_texture_save_context.get("pending_imports", [])
+				result["row"] = row
+				result["material_surface"] = true
+				result["path"] = result.paths.material
+				result["assigned"] = false
+				pending_imports.append(result)
+				_batch_texture_save_context["pending_imports"] = pending_imports
+				_save_3d_batch_dialog.set_row_status(target_id, "Importing 3 channels")
+		elif int(row.get("action", _save_3d_batch_dialog.ACTION_SAVE)) == _save_3d_batch_dialog.ACTION_SAVE_AS:
 			var destination := str(row.get("destination", ""))
 			result = texture_session.write_image_as(image, destination)
 			if str(result.get(GDDraw3DTextureSessionResource.STATUS, "error")) == GDDraw3DTextureSessionResource.STATUS_OK:
@@ -15520,6 +16059,9 @@ func _advance_3d_batch_imports() -> void:
 		var pending: Dictionary = pending_value
 		if bool(pending.get("assigned", false)):
 			continue
+		if pending.get("material_surface", false):
+			if not _finish_pending_material_export(pending): unresolved += 1
+			continue
 		var path := str(pending.get("path", ""))
 		var imported_texture: Texture2D
 		if _plugin:
@@ -15539,14 +16081,13 @@ func _advance_3d_batch_imports() -> void:
 			unresolved += 1
 			continue
 		var texture_session = pending.get("session")
-		var result: Dictionary = texture_session.assign_saved_image_as(
-			pending.get("image"),
-			path,
-			imported_texture,
-			_plugin
-		)
 		var row: Dictionary = pending.get("row", {})
 		var target_id := str(row.get("target_id", ""))
+		var result: Dictionary
+		if row.get("target") and row.target.binding.get("material_partition", false):
+			result = _texture_3d_layer_coordinator.assign_partition_texture(target_id, pending.get("image"), path, imported_texture, _plugin)
+		else:
+			result = texture_session.assign_saved_image_as(pending.get("image"), path, imported_texture, _plugin)
 		if str(result.get(GDDraw3DTextureSessionResource.STATUS, "error")) == GDDraw3DTextureSessionResource.STATUS_OK:
 			pending["assigned"] = true
 			row["included"] = false
@@ -15579,6 +16120,37 @@ func _advance_3d_batch_imports() -> void:
 	_finish_3d_batch_save()
 
 
+func _finish_pending_material_export(pending: Dictionary) -> bool:
+	var textures := {}
+	for channel in MaterialExport.CHANNELS:
+		var path: String = pending.paths[channel]
+		if _plugin:
+			var filesystem: Object = _get_resource_filesystem()
+			if filesystem and filesystem.has_method("get_file_type") and str(filesystem.call("get_file_type", path)).is_empty(): return false
+			if not ResourceLoader.exists(path, "Texture2D"): return false
+			var texture = ResourceLoader.load(path, "Texture2D", ResourceLoader.CACHE_MODE_REPLACE)
+			if not texture is Texture2D: return false
+			textures[channel] = texture
+		else:
+			textures[channel] = ImageTexture.create_from_image(pending.images[channel])
+	var row: Dictionary = pending.row
+	var target_id: String = row.target_id
+	var export_only: bool = row.get("export_only", false)
+	var result := MaterialExport.finish(row.target, _texture_3d_layer_coordinator.target_members.get(target_id, []) if _texture_3d_layer_coordinator else [], pending, textures, _plugin.get_undo_redo() if _plugin else null, export_only)
+	pending["assigned"] = true
+	if result.status == "ok":
+		if not export_only: _texture_3d_layer_coordinator.material_exports[target_id] = result.record.duplicate(true)
+		row["included"] = false
+		_batch_texture_save_context["success_count"] = int(_batch_texture_save_context.get("success_count", 0)) + 1
+		_save_3d_batch_dialog.set_row_status(target_id, "Material exported" if export_only else "Material assigned")
+	else:
+		var failures: PackedStringArray = _batch_texture_save_context.get("failures", PackedStringArray())
+		failures.append("%s: %s Files remain at %s; choose a new name when retrying." % [row.label, result.message, pending.paths.material.get_base_dir()])
+		_batch_texture_save_context["failures"] = failures
+		_save_3d_batch_dialog.set_row_status(target_id, "Assignment failed", true)
+	return true
+
+
 func _finish_3d_batch_save() -> void:
 	var failures: PackedStringArray = _batch_texture_save_context.get("failures", PackedStringArray())
 	if failures.is_empty() and bool(_batch_texture_save_context.get("save_layered", false)):
@@ -15587,8 +16159,9 @@ func _finish_3d_batch_save() -> void:
 	var success_count := int(_batch_texture_save_context.get("success_count", 0))
 	var transition := int(_batch_texture_save_context.get("transition", SessionTransition.NONE))
 	_batch_texture_save_stage = BatchTextureSaveStage.IDLE
+	var export_only: bool = _batch_texture_save_context.get("export_only", false)
 	if not failures.is_empty():
-		_batch_texture_save_context = {"transition": transition}
+		_batch_texture_save_context = {"transition": transition, "export_only": export_only}
 		_save_3d_batch_dialog.set_plan(
 			_batch_texture_save_rows,
 			_batch_texture_save_show_unchanged,
@@ -15610,7 +16183,7 @@ func _finish_3d_batch_save() -> void:
 	_reset_3d_batch_save_workflow(false)
 	_request_resource_filesystem_scan()
 	_update_3d_session_status()
-	_set_status("Saved %d 3D texture%s in one batch." % [success_count, "" if success_count == 1 else "s"])
+	_set_status("Material exported." if export_only else "Saved %d 3D output(s). Save the Godot scene to retain material assignments." % success_count)
 	if transition != SessionTransition.NONE:
 		_complete_saved_3d_transition(transition)
 
@@ -15648,6 +16221,9 @@ func _save_3d_texture_confirmed() -> void:
 
 
 func _save_active_3d_texture_now(transition := SessionTransition.NONE) -> bool:
+	if _active_target_is_material_surface():
+		_show_3d_batch_save_dialog(transition, PackedStringArray(), false, false, true)
+		return false
 	if not _texture_3d_session or not _texture_3d_session.has_active_session():
 		_set_status("Load an editable 3D surface texture before saving in 3D mode.")
 		return false
@@ -15670,6 +16246,9 @@ func _save_active_3d_texture_now(transition := SessionTransition.NONE) -> bool:
 
 func _save_3d_texture_as_to_path(path: String) -> void:
 	_ensure_helpers()
+	if _active_target_is_material_surface():
+		_abort_3d_texture_save_workflow("Use the save review's Export & Assign Material action for this surface.")
+		return
 	if not _texture_save_stage in [
 		TextureSaveStage.OPEN_SAVE_AS_DIALOG,
 		TextureSaveStage.AWAITING_SAVE_AS_PATH,
@@ -15831,7 +16410,12 @@ func _try_assign_imported_3d_texture() -> void:
 			imported_texture = loaded
 	if imported_texture:
 		var transition: int = int(_texture_save_context.get("transition", SessionTransition.NONE))
-		var result: Dictionary = _texture_3d_session.assign_saved_image_as(image, path, imported_texture, _plugin)
+		var target = _layer_session.get_active_target() if _layer_session else null
+		var result: Dictionary
+		if _texture_3d_layer_coordinator and target and target.binding.get("material_partition", false):
+			result = _texture_3d_layer_coordinator.assign_partition_texture(target.target_id, image, path, imported_texture, _plugin)
+		else:
+			result = _texture_3d_session.assign_saved_image_as(image, path, imported_texture, _plugin)
 		if str(result.get(GDDraw3DTextureSessionResource.STATUS, GDDraw3DTextureSessionResource.STATUS_ERROR)) != GDDraw3DTextureSessionResource.STATUS_OK:
 			_abort_3d_texture_save_workflow(str(result.get(
 				GDDraw3DTextureSessionResource.MESSAGE,
@@ -16240,11 +16824,102 @@ func _refresh_active_3d_target_geometry() -> void:
 	_set_status("Refreshed the 3D preview after source geometry changed.")
 
 
+func _active_target_is_material_surface() -> bool:
+	var target = _layer_session.get_active_target() if _layer_session else null
+	return target != null and bool(target.binding.get("material_surface", false))
+
+
+func _material_surface_key(target) -> String:
+	var parts := PackedStringArray([str(target.get_instance_id()), str(target.get_content_revision()), str(target.size), JSON.stringify(target.channel_defaults)])
+	MaterialExport._append_revision(parts, target.nodes)
+	return "|".join(parts)
+
+
+func _material_surface_channels(target, live_workspace: Image = null, region := Rect2i()) -> Dictionary:
+	var key := _material_surface_key(target)
+	var cached: Dictionary = _material_3d_channels.get(target.target_id, {})
+	var current: bool = cached.get("key", "") == key
+	if not live_workspace and current and not cached.get("live", false): return cached
+	var area := region.intersection(Rect2i(Vector2i.ZERO, target.size))
+	if live_workspace and current and not area.has_area(): return cached
+	if not current or not live_workspace: area = Rect2i(Vector2i.ZERO, target.size)
+	for channel in MaterialPayload.Source.CHANNELS:
+		var image := _material_preview.composite(target, area, channel, _material_gesture_node if live_workspace else "", live_workspace)
+		if channel in MaterialPayload.Source.SCALAR_CHANNELS: image.convert(Image.FORMAT_R8)
+		if not cached.has(channel):
+			cached[channel] = {"image": image, "texture": ImageTexture.create_from_image(image)}
+		else:
+			var entry: Dictionary = cached[channel]
+			entry.image.blit_rect(image, Rect2i(Vector2i.ZERO, area.size), area.position)
+			entry.texture.update(entry.image)
+	cached["key"] = key
+	cached["live"] = live_workspace != null
+	_material_3d_channels[target.target_id] = cached
+	return cached
+
+
+func _configure_material_surface_preview(material: StandardMaterial3D, target, channels: Dictionary = {}) -> void:
+	if not material or not target: return
+	if not target.binding.get("material_surface", false):
+		material.albedo_color = material.get_meta("gddraw_original_tint", Color.WHITE)
+		var original: Dictionary = material.get_meta("gddraw_original_surface", {})
+		for property in original: material.set(property, original[property])
+		material.set_meta("gddraw_surface_channels", false)
+		return
+	if channels.is_empty(): channels = _material_surface_channels(target)
+	material.albedo_color = Color.WHITE
+	material.albedo_texture = channels.albedo.texture
+	material.roughness_texture = channels.roughness.texture
+	material.metallic_texture = channels.metallic.texture
+	material.normal_texture = channels.normal.texture
+	material.normal_enabled = true
+	material.normal_scale = 1.0
+	material.ao_texture = channels.ao.texture
+	MaterialPayload.Source.HeightMap.configure(material, channels.heightmap.texture)
+	material.ao_enabled = true
+	material.ao_on_uv2 = false
+	material.ao_light_affect = 0.0
+	material.ao_texture_channel = BaseMaterial3D.TEXTURE_CHANNEL_RED
+	material.roughness = 1.0
+	material.metallic = 1.0
+	material.roughness_texture_channel = BaseMaterial3D.TEXTURE_CHANNEL_RED
+	material.metallic_texture_channel = BaseMaterial3D.TEXTURE_CHANNEL_RED
+	material.specular_mode = BaseMaterial3D.SPECULAR_SCHLICK_GGX
+	material.metallic_specular = 0.5
+	material.set_meta("gddraw_surface_channels", true)
+
+
+func _refresh_material_3d_previews() -> void:
+	if not _layer_session or _layer_session.session_kind != "3d": return
+	for target in _layer_session.paint_targets:
+		if _paint_3d_mesh and str(_paint_3d_mesh.get_meta("gddraw_target_id", "")) == target.target_id:
+			_configure_material_surface_preview(_paint_3d_material, target)
+		for preview in _paint_3d_context_meshes:
+			if str(preview.get_meta("gddraw_target_id", "")) == target.target_id:
+				_configure_material_surface_preview(_paint_3d_context_material_by_target.get(str(preview.get_meta("gddraw_preview_id", ""))), target)
+
+
+func _sync_material_surface_preview(target) -> void:
+	var live: Image = _canvas._image if _canvas.material_coverage_mode else null
+	var channels := _material_surface_channels(target, live, _canvas.material_preview_dirty_rect if live else Rect2i())
+	if live: _canvas.material_preview_dirty_rect = Rect2i()
+	_configure_material_surface_preview(_paint_3d_material, target, channels)
+	_paint_3d_texture = channels.albedo.texture
+	for preview in _paint_3d_context_meshes:
+		if str(preview.get_meta("gddraw_target_id", "")) == target.target_id:
+			_configure_material_surface_preview(_paint_3d_context_material_by_target.get(str(preview.get_meta("gddraw_preview_id", ""))), target, channels)
+
+
 func _sync_3d_paint_texture(texture_image: Image = null) -> void:
 	if not _paint_3d_view or not _canvas_mode_3d:
 		return
 	if not _texture_3d_session or not _texture_3d_session.has_active_session():
 		return
+	var target = _layer_session.get_active_target() if _layer_session else null
+	if target and target.binding.get("material_surface", false):
+		_sync_material_surface_preview(target)
+		return
+	if target: _configure_material_surface_preview(_paint_3d_material, target)
 	if _canvas.is_surface_shape_previewing():
 		_set_3d_paint_texture_image(
 			_canvas.get_surface_shape_preview_image(PAINT_3D_SHAPE_PREVIEW_MAX_DIMENSION)
@@ -16263,8 +16938,13 @@ func _sync_3d_paint_texture(texture_image: Image = null) -> void:
 		_set_3d_paint_texture_image(texture_image if texture_image else _get_canvas_output_image())
 
 
-func _clear_3d_paint_mesh() -> void:
+func _clear_3d_paint_mesh(preserve_material_channels := false) -> void:
 	_resolve_3d_brush_gesture(true)
+	if not preserve_material_channels:
+		_material_3d_channels.clear()
+	else:
+		for target_id in _material_3d_channels.keys():
+			if not _layer_session or not _layer_session.get_target(target_id): _material_3d_channels.erase(target_id)
 	_cancel_3d_surface_shape("", false, false)
 	_cancel_3d_rotation_gizmo_drag(false)
 	_set_3d_rotation_gizmo_hover_axis(-1)
@@ -16321,7 +17001,7 @@ func _set_3d_paint_mesh_from_target(surface_target, texture_image: Image) -> voi
 		source = surface_target.source_node
 	var source_name: String = surface_target.get_source_name() if surface_target.has_method("get_source_name") else "3D Surface"
 	var preview_mesh: Mesh = surface_target.mesh_snapshot
-	_clear_3d_paint_mesh()
+	_clear_3d_paint_mesh(true)
 	_paint_3d_source_available = is_instance_valid(source) and source.is_inside_tree()
 	_paint_3d_mesh = MeshInstance3D.new()
 	_paint_3d_mesh.name = source_name + " Preview"
@@ -16427,7 +17107,8 @@ func _build_3d_coordinated_context_previews() -> void:
 		var context_material := _make_3d_context_preview_material(
 			texture_session,
 			context_composite,
-			preview_textures.get(target_id) as ImageTexture
+			preview_textures.get(target_id) as ImageTexture,
+			paint_target
 		)
 		preview_textures[target_id] = context_material.albedo_texture
 		_apply_3d_target_preview_materials(context_mesh, texture_session.target, context_material)
@@ -16815,19 +17496,27 @@ func _make_3d_paint_material(source: Node3D, texture_image: Image) -> StandardMa
 		material.uv1_scale = source_material.uv1_scale
 		material.uv1_offset = source_material.uv1_offset
 		material.uv1_triplanar = source_material.uv1_triplanar
+		material.texture_repeat = source_material.texture_repeat
+		material.albedo_color = Color(source_material.albedo_color.r, source_material.albedo_color.g, source_material.albedo_color.b, 1.0)
+	material.set_meta("gddraw_original_tint", material.albedo_color)
+	_capture_3d_preview_surface(material, source_material)
 	if texture_image and not texture_image.is_empty():
 		var preview_image := _make_3d_preview_image(texture_image)
 		if preview_image:
 			_paint_3d_texture = ImageTexture.create_from_image(preview_image)
 			material.albedo_texture = _paint_3d_texture
 	_paint_3d_material = material
+	if _layer_session and _layer_session.session_kind == "3d":
+		_configure_material_surface_preview(material, _layer_session.get_active_target())
+		if material.get_meta("gddraw_surface_channels", false): _paint_3d_texture = material.albedo_texture
 	return material
 
 
 func _make_3d_context_preview_material(
 	texture_session,
 	texture_image: Image,
-	shared_preview_texture: ImageTexture = null
+	shared_preview_texture: ImageTexture = null,
+	paint_target = null
 ) -> StandardMaterial3D:
 	var material := StandardMaterial3D.new()
 	var source_name := "3D Surface"
@@ -16853,6 +17542,10 @@ func _make_3d_context_preview_material(
 		material.uv1_scale = source_material.uv1_scale
 		material.uv1_offset = source_material.uv1_offset
 		material.uv1_triplanar = source_material.uv1_triplanar
+		material.texture_repeat = source_material.texture_repeat
+		material.albedo_color = Color(source_material.albedo_color.r, source_material.albedo_color.g, source_material.albedo_color.b, 1.0)
+	material.set_meta("gddraw_original_tint", material.albedo_color)
+	_capture_3d_preview_surface(material, source_material)
 	if shared_preview_texture:
 		material.albedo_texture = shared_preview_texture
 	else:
@@ -16862,7 +17555,19 @@ func _make_3d_context_preview_material(
 		var preview_texture := ImageTexture.create_from_image(preview_image)
 		_paint_3d_context_textures.push_back(preview_texture)
 		material.albedo_texture = preview_texture
+	if paint_target: _configure_material_surface_preview(material, paint_target)
 	return material
+
+
+func _capture_3d_preview_surface(preview: StandardMaterial3D, source: StandardMaterial3D) -> void:
+	# Color artwork replaces only albedo. Keep the authored surface visible from
+	# import onward, and retain it for undoing the first Material conversion.
+	# Referenced textures are read-only; painting still uses private output maps.
+	var original := {}
+	for property in ["roughness", "roughness_texture", "roughness_texture_channel", "metallic", "metallic_texture", "metallic_texture_channel", "metallic_specular", "specular_mode", "normal_enabled", "normal_texture", "normal_scale", "ao_enabled", "ao_texture", "ao_texture_channel", "ao_on_uv2", "ao_light_affect", "heightmap_enabled", "heightmap_texture", "heightmap_scale", "heightmap_flip_texture", "heightmap_flip_tangent", "heightmap_flip_binormal", "heightmap_deep_parallax", "heightmap_min_layers", "heightmap_max_layers"]:
+		original[property] = source.get(property) if source else preview.get(property)
+		preview.set(property, original[property])
+	preview.set_meta("gddraw_original_surface", original)
 
 
 func _make_3d_preview_image(source_image: Image) -> Image:
@@ -18011,23 +18716,20 @@ func _find_3d_paint_hit_from_uv(uv: Vector2) -> Dictionary:
 	var candidate_triangle_count := 0
 	var accepted_triangle_count := 0
 	var canvas_size: Vector2i = _canvas.get_canvas_size() if _canvas else Vector2i.ONE
-	var mesh_uv := _texture_uv_to_mesh_uv(uv)
 	var brush_radius := maxf(0.5, float(maxi(1, _canvas.brush_size)) * 0.5) if _canvas else 0.5
 	var texture_margin := Vector2(brush_radius / float(maxi(1, canvas_size.x)), brush_radius / float(maxi(1, canvas_size.y)))
-	var mesh_margin := texture_margin
+	var scale := Vector2.ONE
+	var offset := Vector2.ZERO
 	if _paint_3d_material:
-		var uv_scale := _paint_3d_material.uv1_scale
-		mesh_margin = Vector2(
-			texture_margin.x / absf(uv_scale.x) if not is_zero_approx(uv_scale.x) else texture_margin.x,
-			texture_margin.y / absf(uv_scale.y) if not is_zero_approx(uv_scale.y) else texture_margin.y
-		)
-	var query: Dictionary = _paint_3d_mesh_cache.query_uv_candidates(mesh_uv, mesh_margin)
-	var triangle_ids: PackedInt32Array = query.get("triangle_ids", PackedInt32Array())
-	candidate_triangle_count = triangle_ids.size()
-	for triangle_id in triangle_ids:
+		scale = Vector2(_paint_3d_material.uv1_scale.x, _paint_3d_material.uv1_scale.y)
+		offset = Vector2(_paint_3d_material.uv1_offset.x, _paint_3d_material.uv1_offset.y)
+	var query: Dictionary = _paint_3d_mesh_cache.query_texture_uv_candidates(uv, scale, offset, _paint_3d_material != null and _paint_3d_material.texture_repeat, texture_margin)
+	candidate_triangle_count = query.candidates.size()
+	for candidate in query.candidates:
+		var triangle_id: int = candidate.triangle_id
+		var mesh_uv: Vector2 = candidate.uv
 		var triangle: Dictionary = _paint_3d_mesh_cache.get_triangle(triangle_id)
-		if triangle.is_empty():
-			continue
+		if triangle.is_empty(): continue
 		var preview_uv := _get_3d_preview_uv_on_triangle(
 			mesh_uv,
 			triangle["uv_a"],
@@ -18035,7 +18737,7 @@ func _find_3d_paint_hit_from_uv(uv: Vector2) -> Dictionary:
 			triangle["uv_c"],
 			canvas_size
 		)
-		if preview_uv.x < 0.0 or preview_uv.y < 0.0:
+		if not preview_uv.is_finite():
 			continue
 		var hit: Dictionary = _paint_3d_mesh_cache.make_uv_hit(triangle_id, preview_uv, 0.001)
 		if hit.is_empty():
@@ -18062,6 +18764,7 @@ func _add_3d_texture_uv_to_hit(hit: Dictionary, preview_material: StandardMateri
 	if hit.is_empty():
 		return
 	var material := preview_material if preview_material else _paint_3d_material
+	hit["texture_repeat"] = material.texture_repeat if material else false
 	hit["texture_uv"] = _mesh_uv_to_texture_uv_with_material(hit.get("uv", Vector2.ZERO), material)
 	var mesh_triangle_uvs: PackedVector2Array = hit.get("triangle_uvs", PackedVector2Array())
 	var texture_triangle_uvs := PackedVector2Array()
@@ -18140,7 +18843,7 @@ func _make_3d_paint_hit_from_uv(vertices: PackedVector3Array, uvs: PackedVector2
 	if a_index >= uvs.size() or b_index >= uvs.size() or c_index >= uvs.size():
 		return {}
 	var preview_uv := _get_3d_preview_uv_on_triangle(uv, uvs[a_index], uvs[b_index], uvs[c_index], canvas_size)
-	if preview_uv.x < 0.0 or preview_uv.y < 0.0:
+	if not preview_uv.is_finite():
 		return {}
 	var bary := _get_uv_barycentric(preview_uv, uvs[a_index], uvs[b_index], uvs[c_index])
 	if bary.x < -0.001 or bary.y < -0.001 or bary.z < -0.001:
@@ -18168,7 +18871,7 @@ func _get_3d_preview_uv_on_triangle(uv: Vector2, a: Vector2, b: Vector2, c: Vect
 	if bary.x >= -0.001 and bary.y >= -0.001 and bary.z >= -0.001:
 		return uv
 	if not _canvas:
-		return Vector2(-1.0, -1.0)
+		return Vector2(INF, INF)
 	canvas_size = Vector2i(maxi(1, canvas_size.x), maxi(1, canvas_size.y))
 	# Brush distance is measured in texture pixels, not raw mesh UV units.
 	# This keeps near-edge linked hover accurate when the material applies a
@@ -18186,10 +18889,10 @@ func _get_3d_preview_uv_on_triangle(uv: Vector2, a: Vector2, b: Vector2, c: Vect
 	else:
 		touches = delta.length() <= radius
 	if not touches:
-		return Vector2(-1.0, -1.0)
+		return Vector2(INF, INF)
 	var closest_texture_uv := Vector2(
-		clampf(closest_px.x / float(canvas_size.x), 0.0, 1.0),
-		clampf(closest_px.y / float(canvas_size.y), 0.0, 1.0)
+		closest_px.x / float(canvas_size.x),
+		closest_px.y / float(canvas_size.y)
 	)
 	return _texture_uv_to_mesh_uv(closest_texture_uv)
 
@@ -18516,6 +19219,7 @@ func _update_3d_eyedropper_loupe(view_position: Vector2, hit: Dictionary) -> voi
 		_hide_3d_eyedropper_loupe()
 		return
 	var texture_uv: Vector2 = hit.get("texture_uv", hit.get("uv", Vector2.ZERO))
+	if hit.get("texture_repeat", false): texture_uv = Vector2(fposmod(texture_uv.x, 1.0), fposmod(texture_uv.y, 1.0))
 	var sample_image: Image
 	var sample_pixel := Vector2i.ZERO
 	var target_id := str(hit.get("target_id", ""))
@@ -18547,14 +19251,18 @@ func _update_2d_hover_from_3d_hit(hit: Dictionary) -> void:
 		return
 	if _canvas_2d_host and not _canvas_2d_host.visible:
 		return
-	_canvas.set_external_hover_uv(hit.get("texture_uv", hit.get("uv", Vector2.ZERO)), true)
+	var texture_uv: Vector2 = hit.get("texture_uv", hit.get("uv", Vector2.ZERO))
+	if hit.get("texture_repeat", false): texture_uv = Vector2(fposmod(texture_uv.x, 1.0), fposmod(texture_uv.y, 1.0))
+	_canvas.set_external_hover_uv(texture_uv, true)
 	var island_triangles: Array = []
 	for island_hit in _get_3d_hover_island_hits(hit):
 		var mesh_triangle_uvs: PackedVector2Array = island_hit.get("triangle_uvs", PackedVector2Array())
 		var texture_triangle_uvs := PackedVector2Array()
 		for mesh_triangle_uv in mesh_triangle_uvs:
 			texture_triangle_uvs.push_back(_mesh_uv_to_texture_uv(mesh_triangle_uv))
-		island_triangles.push_back(texture_triangle_uvs)
+		if hit.get("texture_repeat", false):
+			island_triangles.append_array(preload("res://addons/GDDraw/gddraw_uv_overlay.gd").tiled_triangle(texture_triangle_uvs))
+		else: island_triangles.push_back(texture_triangle_uvs)
 	_canvas.set_external_hover_triangles(island_triangles)
 	_update_3d_hover_triangle(hit)
 
@@ -19566,6 +20274,26 @@ func _get_palette_dir() -> String:
 	return str(settings.get_project_metadata("GDDraw", "palette_directory", "res://gddraw/palettes")) if settings else "res://gddraw/palettes"
 
 
+func _get_material_dir() -> String:
+	var settings := _get_editor_settings()
+	return str(settings.get_project_metadata("GDDraw", "material_directory", MaterialPanel.Library.DEFAULT_FOLDER)) if settings else MaterialPanel.Library.DEFAULT_FOLDER
+
+
+func _apply_material_location(value: String) -> void:
+	var folder := StoragePaths.normalize_path(value)
+	if folder.is_empty(): folder = MaterialPanel.Library.DEFAULT_FOLDER
+	if not StoragePaths.is_writable_project_path(folder) or folder.contains(".."):
+		_set_status("Choose a project material folder outside addons/GDDraw.")
+		_material_location.text = _get_material_dir()
+		return
+	var settings := _get_editor_settings()
+	if settings: settings.set_project_metadata("GDDraw", "material_directory", folder)
+	_material_location.text = folder
+	if _material_panel and _material_panel.folder != folder:
+		_material_panel.folder = folder
+		_material_panel.rescan()
+
+
 func _apply_palette_location(value: String) -> void:
 	var folder := StoragePaths.normalize_path(value)
 	if folder.is_empty(): folder = "res://gddraw/palettes"
@@ -19758,6 +20486,7 @@ func _has_paste_available() -> bool:
 
 
 func _update_tool_options_visibility() -> void:
+	if _color_set: _color_set.show()
 	if not _canvas:
 		return
 	_update_text_rotation_controls()
@@ -19846,6 +20575,19 @@ func _update_tool_options_visibility() -> void:
 	if _shape_fill_toggle:
 		_shape_fill_toggle.visible = tool == GDDrawCanvasControl.ToolMode.RECTANGLE or tool == GDDrawCanvasControl.ToolMode.ELLIPSE
 	_update_fill_settings_button()
+	if _material_mode_control:
+		_material_mode_control.visible = is_stroke_tool or is_fill
+		_brush_options.move_child(_material_mode_control, 0)
+	if _material_strength_control:
+		_material_strength_control.visible = _material_mode and (is_stroke_tool or is_fill)
+		_material_strength_separator.visible = is_stroke_tool
+		_material_strength.set_value_no_signal(_canvas.material_strength * 100.0)
+		_brush_options.move_child(_material_strength_control, 1)
+	if _material_mode and (is_stroke_tool or is_fill):
+		if _color_set: _color_set.hide()
+		if _color_set_separator: _color_set_separator.hide()
+		if _fill_style: _fill_style.hide()
+		if _fill_settings_button: _fill_settings_button.hide()
 
 
 func _move_shared_color_controls(target_row: HBoxContainer) -> void:
@@ -19961,8 +20703,7 @@ func _update_recent_color_swatches() -> void:
 
 
 func _on_recent_color_pressed(color: Color) -> void:
-	_set_foreground_color(color)
-	_record_recent_color(color)
+	_on_palette_color_requested(color, false)
 
 
 func _colors_match(left: Color, right: Color) -> bool:
@@ -19997,6 +20738,8 @@ func _shortcut_is_scoped_to_gddraw() -> bool:
 
 
 func _select_tool(tool: int) -> void:
+	if _material_3d_active and _canvas and tool != _canvas.active_tool: _resolve_3d_brush_gesture(false)
+	if _canvas and tool != _canvas.active_tool and not _material_gesture_node.is_empty(): _finish_material_gesture()
 	if _canvas and tool != _canvas.active_tool and not _auto_layer_before.is_empty():
 		_canvas._end_stroke()
 	_flush_gradient_controls()

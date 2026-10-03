@@ -183,7 +183,7 @@ func validation() -> void:
 	check(Source.create(Color.WHITE, -0.1, 0) == null, "reject out-of-range scalar")
 	check(Source.create(Color.WHITE, NAN, 0) == null, "reject nonfinite scalar")
 	check(Source.create(Color(1, 1, 1, 0.5)) == null, "opaque material contract")
-	check(Source.create(Color.WHITE, 1, 0, {"normal": solid(Vector2i.ONE, Color.WHITE)}) == null, "reject unsupported channel")
+	check(Source.create(Color.WHITE, 1, 0, {"height": solid(Vector2i.ONE, Color.WHITE)}) == null, "reject unsupported channel")
 	check(Source.create(Color.WHITE, 1, 0, {"roughness": solid(Vector2i.ONE, Color.WHITE)}) == null, "reject undecoded scalar map")
 	check(MaterialLayer.create(Source.create(), solid(Vector2i.ONE, Color.WHITE)) == null, "mask must be R8")
 	check(MaterialLayer.create(Source.new(), solid(Vector2i.ONE, Color.WHITE, Image.FORMAT_R8)) == null, "uninitialized source is rejected")

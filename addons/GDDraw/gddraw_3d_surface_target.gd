@@ -139,7 +139,8 @@ func discover_material_slots() -> Array[Dictionary]:
 		return choices
 	for slot in range(surface_count):
 		var slot_name := "Material %d" % slot
-		var surface_name: String = source_mesh.surface_get_name(slot) if source_mesh else mesh_snapshot.surface_get_name(slot)
+		var named_mesh: Mesh = source_mesh if source_mesh else mesh_snapshot
+		var surface_name: String = named_mesh.surface_get_name(slot) if named_mesh is ArrayMesh else ""
 		if not surface_name.is_empty():
 			slot_name += " (%s)" % surface_name
 		choices.push_back(_make_choice(slot, slot_name, mesh_instance.get_active_material(slot), "", false))
@@ -180,7 +181,8 @@ func validate_geometry(slot := -2) -> Dictionary:
 	for surface_index in slots:
 		if surface_index < 0 or surface_index >= mesh_snapshot.get_surface_count():
 			continue
-		if mesh_snapshot.surface_get_primitive_type(surface_index) != Mesh.PRIMITIVE_TRIANGLES:
+		# PrimitiveMesh always generates triangles; this query belongs to ArrayMesh.
+		if not mesh_snapshot is PrimitiveMesh and (not mesh_snapshot is ArrayMesh or mesh_snapshot.surface_get_primitive_type(surface_index) != Mesh.PRIMITIVE_TRIANGLES):
 			continue
 		var arrays := mesh_snapshot.surface_get_arrays(surface_index)
 		if arrays.size() <= Mesh.ARRAY_TEX_UV:

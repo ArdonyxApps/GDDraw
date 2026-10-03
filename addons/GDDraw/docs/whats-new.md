@@ -2,6 +2,50 @@
 
 New features, improvements, and fixes in GDDraw, with the latest version first. Scroll down for earlier releases.
 
+## 0.5.0 development — Material coverage in 2D and 3D
+
+- Switch Pencil/Brush, Eraser, and Fill between Color and Material mode.
+- Browse sphere thumbnails in the independent Materials panel, with small, medium,
+  and large tiles loaded on demand. Create reusable materials through **+**, with
+  texture controls and a live sphere preview.
+- Configure the project material folder in Preferences > Files; bundled materials
+  are scanned automatically. Refresh, export, replacement, and saving a new copy
+  live in the panel's **⋮** menu.
+- Use the **Color / Material** tool toggle for one-click switching. Material settings
+  use Apply/Cancel; channel inspection stays in the panel without changing the canvas.
+- Import OpenGL or DirectX normal maps and ambient occlusion alongside existing
+  material channels. OpenGL takes precedence; DirectX green is converted automatically.
+  Set normal strength in the creation dialog and inspect Normal/AO in Preview.
+- Import height/displacement maps with Height depth and Invert height controls.
+  Paint height coverage, inspect it in Preview, and export deep parallax materials.
+- Faster normal-map preparation using a bounded direction lookup, with redundant
+  conversion removed from texture import. Large PNG writes/imports can still pause.
+- Paint shared albedo, roughness, metallic, normal, AO, and height coverage, with channel previews,
+  selection clipping, layer opacity, explicit material replacement, and undo/redo.
+- Save material snapshots, masks, and placement in format-8 layered documents;
+  earlier formats remain readable. PNG output remains flattened albedo.
+- Paint compatible imported 3D surfaces with a private lit six-channel preview,
+  reversible surface conversion, and one undo step across objects.
+- Preserve imported roughness, metallic, normal, AO, and height settings in the model preview before
+  the first stroke and after undoing Material conversion.
+- Paint repeating textures across UV boundaries, including negative placement,
+  wrapped Brush/Eraser footprints and Fill connectivity, and matching linked hover.
+- Faster Material source preparation and coverage workspaces. Live model previews
+  update newly touched regions and retain completed channel textures after strokes
+  and target switches.
+- Export separate albedo, roughness, metallic, normal, AO, and height PNGs with a new StandardMaterial3D.
+  Review 3D assignments across shared bindings and undo them through the editor.
+- Export reusable materials from 2D documents through the Materials panel.
+- Automatically separate shared albedo targets with different surface settings,
+  preserving older shared artwork when reopening. Matching bindings still share.
+- Paint tinted 3D materials while retaining editable Color, Gradient, and Text
+  artwork in an imported tint group. New Material strokes use their own colors;
+  previews, undo, layered saves, and exports preserve the original appearance.
+
+See [Materials](materials.md) for a walkthrough and supported sources. This is the
+first implementation pass: broader source support, further performance work, and UI polish
+are still pending.
+
 ## 0.4.0 — Palettes, editable tools, and flexible panels
 
 ### Palettes for drawing and texture painting

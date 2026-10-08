@@ -33,14 +33,32 @@ mono_crash.*.json
 !/tests/test_material_tools.gd
 !/tests/test_material_3d.gd
 !/tests/test_material_export.gd
+!/tests/test_material_save_performance.gd
+!/tests/test_albedo_batch_save.gd
 !/tests/test_material_sharing.gd
 !/tests/test_material_tint.gd
 !/tests/test_material_tiling.gd
 !/tests/test_material_performance.gd
+!/tests/test_mixed_paint_performance.gd
+!/tests/test_material_paint_prepare.gd
+!/tests/test_material_fill.gd
 !/tests/test_material_ui.gd
 !/tests/test_material_import.gd
+!/tests/test_material_jobs.gd
+!/tests/test_material_preview_render.gd
+!/tests/test_material_displacement.gd
+!/tests/test_displacement_toggles.gd
+!/tests/test_displacement_materials.gd
+!/tests/test_displacement_edges.gd
+!/tests/test_displacement_subdivision.gd
+!/tests/test_displacement_center.gd
+!/tests/test_displacement_portable.gd
+!/tests/test_displacement_shading.gd
+!/tests/test_material_selection.gd
 !/tests/test_material_detail.gd
 !/tests/test_material_height.gd
+!/tests/test_height_precision.gd
+!/tests/test_material_editing.gd
 /resources/
 
 # Local Godot AI/MCP editor integration

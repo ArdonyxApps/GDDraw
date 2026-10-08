@@ -7,11 +7,42 @@ const Export := preload("res://addons/GDDraw/gddraw_material_export.gd")
 
 func _run() -> void:
 	normal_conversion()
+	packed_normal_parity()
 	composition_and_history()
 	archive_detail()
 	for path in temporary_paths: DirAccess.remove_absolute(path)
 	print("Material detail: %d assertions, %d failures" % [assertions, failures])
 	quit(0 if failures == 0 else 1)
+
+func packed_normal_parity() -> void:
+	# Cover every RG pair, with varying blue/alpha that reconstruction ignores.
+	var bytes := PackedByteArray()
+	bytes.resize(65536 * 4)
+	for i in range(65536):
+		bytes[i * 4] = i & 255
+		bytes[i * 4 + 1] = i >> 8
+		bytes[i * 4 + 2] = (i * 7) & 255
+		bytes[i * 4 + 3] = (i * 3) & 255
+	var input := Image.create_from_data(256, 256, false, Image.FORMAT_RGBA8, bytes)
+	for strength in [0.0, 0.37, 1.0]:
+		for directx in [false, true]:
+			var expected := bytes.duplicate()
+			for i in range(65536):
+				var x := bytes[i * 4] / 127.5 - 1.0
+				var y := bytes[i * 4 + 1] / 127.5 - 1.0
+				if directx: y = -y
+				var normal := Vector3(x, y, sqrt(maxf(0, 1.0 - x * x - y * y))).normalized()
+				normal = Vector3(0, 0, 1).lerp(normal, strength).normalized()
+				expected[i * 4] = roundi((normal.x * 0.5 + 0.5) * 255)
+				expected[i * 4 + 1] = roundi((normal.y * 0.5 + 0.5) * 255)
+				expected[i * 4 + 2] = roundi((normal.z * 0.5 + 0.5) * 255)
+				expected[i * 4 + 3] = 255
+			check(Source.NormalMap.prepare(input, strength, directx).get_data() == expected, "packed normals match legacy byte conversion for every RG pair")
+	check(input.get_data() == bytes, "normal preparation preserves its input")
+	var job := Library.Job.new()
+	job.cancel()
+	check(Source.NormalMap.prepare(input, 1.0, false, job) == null, "normal preparation remains cancellable")
+
 
 func direction(color: Color) -> Vector3:
 	return Vector3(color.r * 2 - 1, color.g * 2 - 1, color.b * 2 - 1)

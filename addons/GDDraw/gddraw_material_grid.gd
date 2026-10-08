@@ -1,7 +1,9 @@
 @tool
 extends Control
 signal selected(index: int)
+signal context_requested(index: int, position: Vector2)
 const Library := preload("res://addons/GDDraw/gddraw_material_library.gd")
+const ThumbnailRenderer := preload("res://addons/GDDraw/gddraw_material_thumbnail_renderer.gd")
 const TILE_SIZES := [72, 104, 144]
 const MAX_PENDING := 2
 const MAX_CACHED := 64
@@ -20,6 +22,16 @@ var missing := {}
 var filter_text := ""
 var visible_indices: Array[int] = []
 var _slots := {}
+var _renderer: ThumbnailRenderer
+var displacement_enabled := true
+
+func _ready() -> void:
+	if not previewer or previewer is EditorResourcePreview:
+		_renderer = ThumbnailRenderer.new()
+		_renderer.displacement_enabled = displacement_enabled
+		add_child(_renderer)
+		previewer = _renderer
+	_refresh()
 
 func _init() -> void:
 	size_flags_horizontal = SIZE_EXPAND_FILL
@@ -57,6 +69,17 @@ func set_mode(value: int) -> void:
 	mode = clampi(value, 0, 2)
 	_layout()
 
+func set_displacement_enabled(value: bool) -> void:
+	if displacement_enabled == value: return
+	displacement_enabled = value
+	if _renderer: _renderer.displacement_enabled = value
+	# Old in-flight callbacks still release their slots, but cannot repopulate
+	# the cache with a thumbnail from the previous display mode.
+	generation += 1
+	cache.clear()
+	missing.clear()
+	_refresh()
+
 func invalidate_preview(path: String) -> void:
 	for i in range(entries.size()):
 		if entries[i].get("path", "") == path:
@@ -70,14 +93,14 @@ func invalidate_preview(path: String) -> void:
 func _layout() -> void:
 	tile = TILE_SIZES[mode]
 	columns = maxi(1, int(size.x) / (tile + 8))
-	custom_minimum_size.y = maxf(28, ceilf(float(visible_indices.size()) / columns) * (tile + 28))
+	custom_minimum_size.y = maxf(28, ceilf(float(visible_indices.size()) / columns) * (tile + 8))
 	_refresh()
 
 func _refresh() -> void:
 	wanted.clear()
 	if is_visible_in_tree() and scroll:
-		var first := maxi(0, int(scroll.scroll_vertical) / (tile + 28) - 1) * columns
-		var last := mini(visible_indices.size(), (int(scroll.scroll_vertical + scroll.size.y) / (tile + 28) + 2) * columns)
+		var first := maxi(0, int(scroll.scroll_vertical) / (tile + 8) - 1) * columns
+		var last := mini(visible_indices.size(), (int(scroll.scroll_vertical + scroll.size.y) / (tile + 8) + 2) * columns)
 		for slot in range(first, last): wanted.append(visible_indices[slot])
 	for i in cache.keys():
 		if i not in wanted: cache.erase(i)
@@ -111,7 +134,7 @@ func _draw() -> void:
 		draw_string(font, Vector2(4, 20), "No matching materials", HORIZONTAL_ALIGNMENT_LEFT, size.x - 8, 12, get_theme_color("font_color", "Label"))
 	for i in wanted:
 		var slot: int = _slots[i]
-		var origin := Vector2((slot % columns) * (tile + 8), (slot / columns) * (tile + 28))
+		var origin := Vector2((slot % columns) * (tile + 8), (slot / columns) * (tile + 8))
 		var rect := Rect2(origin, Vector2(tile, tile))
 		draw_style_box(get_theme_stylebox("panel", "Panel"), rect)
 		if cache.has(i): draw_texture_rect(cache[i], rect.grow(-4), false)
@@ -119,15 +142,16 @@ func _draw() -> void:
 			var icon: Texture2D = preload("res://addons/GDDraw/icons/godot/StandardMaterial3D.svg")
 			draw_texture_rect(icon, Rect2(origin + Vector2.ONE * tile * 0.25, Vector2.ONE * tile * 0.5), false, Color(1, 1, 1, 0.4))
 		if i == selected_index: draw_rect(rect, get_theme_color("accent_color", "Editor") if has_theme_color("accent_color", "Editor") else Color("68a7ff"), false, 2)
-		draw_string(font, origin + Vector2(2, tile + 17), str(entries[i].name), HORIZONTAL_ALIGNMENT_LEFT, tile - 4, 12, get_theme_color("font_color", "Label"))
 
 func _gui_input(event: InputEvent) -> void:
-	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+	if event is InputEventMouseButton and event.pressed and event.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT]:
 		var col := int(event.position.x) / (tile + 8)
-		var slot := int(event.position.y) / (tile + 28) * columns + col
+		var slot := int(event.position.y) / (tile + 8) * columns + col
 		if col < columns and slot >= 0 and slot < visible_indices.size():
 			grab_focus()
-			selected.emit(visible_indices[slot])
+			if event.button_index == MOUSE_BUTTON_RIGHT:
+				context_requested.emit(visible_indices[slot], get_screen_transform() * event.position)
+			else: selected.emit(visible_indices[slot])
 			accept_event()
 	elif event is InputEventKey and event.pressed:
 		var delta := 0
@@ -140,12 +164,12 @@ func _gui_input(event: InputEvent) -> void:
 			var current: int = _slots.get(selected_index, -1)
 			var slot := clampi(current + delta, 0, visible_indices.size() - 1) if current >= 0 else 0
 			selected.emit(visible_indices[slot])
-			if scroll: scroll.scroll_vertical = (slot / columns) * (tile + 28)
+			if scroll: scroll.scroll_vertical = (slot / columns) * (tile + 8)
 			accept_event()
 
 func _get_tooltip(at_position: Vector2) -> String:
 	var col := int(at_position.x) / (tile + 8)
-	var slot := int(at_position.y) / (tile + 28) * columns + col
+	var slot := int(at_position.y) / (tile + 8) * columns + col
 	if col >= columns or slot < 0 or slot >= visible_indices.size(): return ""
 	var index := visible_indices[slot]
 	return str(entries[index].name) + "\n" + str(entries[index].get("path", "Built-in material"))

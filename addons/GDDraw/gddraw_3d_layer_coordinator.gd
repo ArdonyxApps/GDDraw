@@ -319,7 +319,9 @@ func _find_duplicate_texture_destination(prepared: Array[Dictionary]) -> String:
 	return ""
 
 
-func assign_partition_texture(target_id: String, image: Image, path: String, texture: Texture2D, editor_plugin: EditorPlugin) -> Dictionary:
+## Save As must assign all bindings, whether they share an ordinary albedo target
+## or belong to a material partition with an independent layer stack.
+func assign_target_texture(target_id: String, image: Image, path: String, texture: Texture2D, editor_plugin: EditorPlugin) -> Dictionary:
 	var target = layer_session.get_target(target_id) if layer_session else null
 	var members: Array = target_members.get(target_id, [])
 	if not target or members.is_empty() or not image or not texture:
@@ -334,7 +336,7 @@ func assign_partition_texture(target_id: String, image: Image, path: String, tex
 	replacement.albedo_texture = texture
 	replacement.resource_local_to_scene = true
 	replacement.set_meta("gddraw_texture_path", path)
-	var result := MaterialExport.assign_replacement(members, replacement, editor_plugin.get_undo_redo() if editor_plugin else null)
+	var result := MaterialExport.assign_replacement(members, MaterialSupport.Library.Displacement.output(replacement), editor_plugin.get_undo_redo() if editor_plugin else null)
 	if result.status != "ok": return result
 	var baseline := image.duplicate()
 	for member in members:
@@ -497,11 +499,11 @@ func get_dirty_target_ids(active_target_image: Image = null) -> PackedStringArra
 		if target.binding.get("material_surface", false):
 			if MaterialExport.is_dirty(target, target_members.get(str(target_id), [])): dirty.append(str(target_id))
 			continue
-		if target.binding.get("material_partition", false):
+		if target.binding.get("material_partition", false) or target_members.get(str(target_id), []).size() > 1:
 			var assignment_changed := false
 			for member in target_members.get(str(target_id), []):
-				var actual: Material = member.session.target.get_material_for_slot(member.session.material_slot)
-				if actual is StandardMaterial3D and actual.albedo_texture != member.session.texture: assignment_changed = true
+				var actual := MaterialSupport.Library.Displacement.standard(member.session.target.get_material_for_slot(member.session.material_slot))
+				if not actual or actual.albedo_texture != member.session.texture: assignment_changed = true
 			if assignment_changed:
 				dirty.append(str(target_id))
 				continue

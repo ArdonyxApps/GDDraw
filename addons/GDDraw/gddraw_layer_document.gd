@@ -8,7 +8,7 @@ const MaterialArchive := preload("res://addons/GDDraw/gddraw_material_archive.gd
 const AlbedoTint := preload("res://addons/GDDraw/gddraw_albedo_tint.gd")
 
 const FORMAT_NAME := "gddraw-layered-document"
-const FORMAT_VERSION := 8
+const FORMAT_VERSION := 9
 const MANIFEST_PATH := "manifest.json"
 const MAX_MANIFEST_BYTES := 4 * 1024 * 1024
 const MAX_IMAGE_BYTES := 256 * 1024 * 1024
@@ -88,7 +88,7 @@ static func load_state(path: String) -> Dictionary:
 	if str(manifest.get("format", "")) != FORMAT_NAME:
 		reader.close()
 		return _result(false, "This archive is not a GDDraw layered document.")
-	if int(manifest.get("format_version", 0)) not in [1, 2, 3, 4, 5, 6, 7, FORMAT_VERSION]:
+	if int(manifest.get("format_version", 0)) not in [1, 2, 3, 4, 5, 6, 7, 8, FORMAT_VERSION]:
 		reader.close()
 		return _result(false, "This layered document version is not supported.")
 	var session_manifest: Variant = manifest.get("session", null)
@@ -107,6 +107,9 @@ static func load_state(path: String) -> Dictionary:
 	if int(manifest.format_version) < 8 and _contains_height_map(session_manifest):
 		reader.close()
 		return _result(false, "Height maps require document format version 8.")
+	if int(manifest.format_version) < 9 and _contains_float_height(session_manifest):
+		reader.close()
+		return _result(false, "High-precision height maps require document format version 9.")
 	var decoded := _decode_session_state(session_manifest, reader, entries)
 	reader.close()
 	return decoded
@@ -526,6 +529,17 @@ static func _store_png(files: Dictionary, path: String, image: Image, expected_s
 	files[path] = bytes
 	return _result(true, "Layer image encoded.")
 
+
+static func _contains_float_height(value: Variant, depth := 0) -> bool:
+	if depth > 128: return true
+	if value is Dictionary:
+		if value.get("encoding", "") == "rf32": return true
+		for child in value.values():
+			if _contains_float_height(child, depth + 1): return true
+	elif value is Array:
+		for child in value:
+			if _contains_float_height(child, depth + 1): return true
+	return false
 
 static func _contains_height_map(value: Variant, depth := 0) -> bool:
 	if depth > 128: return true

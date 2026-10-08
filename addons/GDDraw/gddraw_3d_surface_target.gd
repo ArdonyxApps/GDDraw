@@ -3,6 +3,7 @@ class_name GDDraw3DSurfaceTarget
 extends RefCounted
 
 const STATUS := "status"
+const Displacement := preload("res://addons/GDDraw/gddraw_material_displacement.gd")
 const MESSAGE := "message"
 const STATUS_OK := "ok"
 const STATUS_ERROR := "error"
@@ -153,11 +154,12 @@ func select_material(slot: int) -> Dictionary:
 	if geometry_result.get(STATUS, STATUS_ERROR) != STATUS_OK:
 		return geometry_result
 	var candidate := get_material_for_slot(slot)
-	if candidate is StandardMaterial3D:
-		material = candidate
+	var normalized := Displacement.standard(candidate)
+	if normalized:
+		material = normalized
 		return _result(STATUS_OK, "")
 	if candidate:
-		return _result(STATUS_ERROR, "GDDraw supports StandardMaterial3D albedo textures for 3D painting.")
+		return _result(STATUS_ERROR, "Use StandardMaterial3D or an unmodified GDDraw displacement material for 3D painting.")
 	if is_csg:
 		material = null
 		return _result(STATUS_OK, "")
@@ -207,6 +209,28 @@ func validate_geometry(slot := -2) -> Dictionary:
 func assign_texture(editor_plugin: EditorPlugin, next_texture: Texture2D) -> bool:
 	if not material or not next_texture or not is_instance_valid(source_node):
 		return false
+	if get_material_for_slot(material_slot) is ShaderMaterial:
+		var replacement: StandardMaterial3D = material.duplicate()
+		replacement.albedo_texture = next_texture
+		var output := Displacement.output(replacement)
+		var previous := get_material_for_slot(material_slot)
+		var assigned := false
+		if is_csg:
+			assigned = _assign_csg_material(editor_plugin, previous, output)
+		else:
+			var mesh := source_node as MeshInstance3D
+			if mesh.material_override:
+				var undo = editor_plugin.get_undo_redo() if editor_plugin else null
+				if undo:
+					undo.create_action("Assign GDDraw Displacement Material")
+					undo.add_do_property(mesh, "material_override", output)
+					undo.add_undo_property(mesh, "material_override", previous)
+					undo.commit_action()
+				else: mesh.material_override = output
+				assigned = mesh.material_override == output
+			else: assigned = _assign_mesh_surface_material(editor_plugin, mesh.get_surface_override_material(material_slot), output)
+		if assigned: material = replacement
+		return assigned
 	if is_csg:
 		var previous := get_material_for_slot(0)
 		var replacement := material.duplicate(true) as StandardMaterial3D
@@ -538,17 +562,17 @@ func _make_choice(slot: int, slot_name: String, candidate: Material, configurati
 			false,
 			""
 		)
-	if not candidate is StandardMaterial3D:
+	var standard := Displacement.standard(candidate)
+	if not standard:
 		return _choice(
 			slot,
 			"%s · %s (unsupported)" % [slot_name, candidate.get_class()],
 			false,
-			"Only StandardMaterial3D albedo textures are currently safe to edit.",
+			"Use StandardMaterial3D or an unmodified GDDraw displacement material.",
 			true,
 			false,
 			""
 		)
-	var standard := candidate as StandardMaterial3D
 	var path := get_editable_texture_path(standard.albedo_texture)
 	var missing := standard.albedo_texture == null
 	var recoverable := not missing and path.is_empty() and _texture_has_readable_image(standard.albedo_texture)

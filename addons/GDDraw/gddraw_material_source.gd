@@ -15,9 +15,12 @@ const MAX_DIMENSION := 16384
 var _values: Dictionary = {}
 var _images: Dictionary = {}
 var _fingerprint := ""
+var _displacement := {}
 
 
-static func create(albedo := Color.WHITE, roughness := 1.0, metallic := 0.0, images: Dictionary = {}, ao := 1.0):
+static func create(albedo := Color.WHITE, roughness := 1.0, metallic := 0.0, images: Dictionary = {}, ao := 1.0, displacement: Dictionary = {}):
+	if not preload("res://addons/GDDraw/gddraw_material_displacement.gd").valid_settings(displacement): return null
+	if not displacement.is_empty() and not images.has(&"heightmap"): return null
 	if not valid_unit(roughness) or not valid_unit(metallic) or not valid_unit(ao):
 		return null
 	for component in [albedo.r, albedo.g, albedo.b]:
@@ -38,10 +41,13 @@ static func create(albedo := Color.WHITE, roughness := 1.0, metallic := 0.0, ima
 		if channel not in SCALAR_CHANNELS:
 			if candidate.get_format() != Image.FORMAT_RGBA8 or candidate.detect_alpha() != Image.ALPHA_NONE:
 				return null
+		elif channel == &"heightmap":
+			if not HeightMap.valid(candidate): return null
 		elif candidate.get_format() != Image.FORMAT_R8:
 			return null
 	var result = load("res://addons/GDDraw/gddraw_material_source.gd").new()
 	result._values = {&"albedo": albedo, &"roughness": roughness, &"metallic": metallic, &"normal": NormalMap.FLAT, &"ao": ao, &"heightmap": 1.0}
+	result._displacement = displacement.duplicate()
 	for channel in images:
 		var owned: Image = images[channel].duplicate()
 		owned.clear_mipmaps()
@@ -49,10 +55,12 @@ static func create(albedo := Color.WHITE, roughness := 1.0, metallic := 0.0, ima
 	var parts := PackedStringArray([JSON.stringify([albedo.r, albedo.g, albedo.b, roughness, metallic])])
 	# Preserve legacy fingerprints for old three-channel sources.
 	if ao != 1.0: parts.append("ao=" + str(ao))
+	if not displacement.is_empty(): parts.append("displacement=" + JSON.stringify(displacement))
 	for channel in CHANNELS:
 		if result._images.has(channel):
 			var image: Image = result._images[channel]
 			parts.append(str(channel) + str(image.get_size()) + digest(image.get_data()))
+			if channel == &"heightmap" and image.get_format() == Image.FORMAT_RF: parts.append("height:float32")
 	result._fingerprint = digest("|".join(parts).to_utf8_buffer())
 	return result
 
@@ -67,6 +75,9 @@ static func channel_label(channel: StringName) -> String:
 
 func get_value(channel: StringName) -> Variant:
 	return _values.get(channel)
+
+func get_displacement() -> Dictionary:
+	return _displacement.duplicate()
 
 
 func is_valid() -> bool:
@@ -84,6 +95,14 @@ func get_fingerprint() -> String:
 	return _fingerprint
 
 
+func get_memory_size() -> int:
+	var bytes := 0
+	for channel in _images:
+		var image: Image = _images[channel]
+		bytes += image.get_width() * image.get_height() * (1 if channel in SCALAR_CHANNELS and image.get_format() != Image.FORMAT_RF else 4)
+	return bytes
+
+
 func has_image(channel: StringName) -> bool:
 	return _images.has(channel)
 
@@ -97,6 +116,7 @@ func get_image_copy(channel: StringName) -> Image:
 ## mapping uses native copies; other placements compute coordinates once per
 ## axis and reuse rows when nearest-neighbor sampling repeats a source row.
 func sample_region(channel: StringName, size: Vector2i, area: Rect2i, scale: Vector2, offset: Vector2, repeat_texture: bool) -> Image:
+	if channel == &"heightmap": return _height_region(size, area, scale, offset, repeat_texture)
 	var input: Image = _images.get(channel)
 	if not input:
 		var result := Image.create_empty(area.size.x, area.size.y, false, Image.FORMAT_RGBA8)
@@ -140,6 +160,65 @@ func sample_region(channel: StringName, size: Vector2i, area: Rect2i, scale: Vec
 	return result
 
 
+func _height_region(size: Vector2i, area: Rect2i, scale: Vector2, offset: Vector2, repeat_texture: bool) -> Image:
+	var input: Image = _images.get(&"heightmap")
+	var result := Image.create_empty(area.size.x, area.size.y, false, Image.FORMAT_RGBAF)
+	if not input:
+		result.fill(Color.WHITE)
+		return result
+	if input.get_size() == size and scale == Vector2.ONE and offset == Vector2.ZERO:
+		result = input.get_region(area)
+		result.convert(Image.FORMAT_RGBAF)
+		var values := result.get_data().to_float32_array()
+		for i in range(0, values.size(), 4):
+			values[i + 1] = values[i]
+			values[i + 2] = values[i]
+		result.set_data(area.size.x, area.size.y, false, Image.FORMAT_RGBAF, values.to_byte_array())
+		return result
+	var columns := PackedInt32Array()
+	var next_columns := PackedInt32Array()
+	var weights := PackedFloat32Array()
+	columns.resize(area.size.x)
+	next_columns.resize(area.size.x)
+	weights.resize(area.size.x)
+	for x in range(area.size.x):
+		var u: float = (((Vector2(area.position + Vector2i(x, 0)) + Vector2(0.5, 0.5)) / Vector2(size)) * scale + offset).x
+		if repeat_texture: u = Vector2(fposmod(u, 1), 0).x
+		var coordinate := u * input.get_width() - 0.5
+		var left := floori(coordinate)
+		columns[x] = posmod(left, input.get_width()) if repeat_texture else clampi(left, 0, input.get_width() - 1)
+		next_columns[x] = posmod(left + 1, input.get_width()) if repeat_texture else clampi(left + 1, 0, input.get_width() - 1)
+		weights[x] = coordinate - left
+	var previous_y := -1
+	var top_values := PackedFloat32Array()
+	var bottom_values := PackedFloat32Array()
+	for y in range(area.size.y):
+		var v: float = (((Vector2(area.position + Vector2i(0, y)) + Vector2(0.5, 0.5)) / Vector2(size)) * scale + offset).y
+		if repeat_texture: v = Vector2(0, fposmod(v, 1)).y
+		var coordinate := v * input.get_height() - 0.5
+		var top := floori(coordinate)
+		if previous_y != top or top_values.is_empty():
+			var source_y := posmod(top, input.get_height()) if repeat_texture else clampi(top, 0, input.get_height() - 1)
+			var next_y := posmod(top + 1, input.get_height()) if repeat_texture else clampi(top + 1, 0, input.get_height() - 1)
+			var top_row := input.get_region(Rect2i(0, source_y, input.get_width(), 1))
+			var bottom_row := input.get_region(Rect2i(0, next_y, input.get_width(), 1))
+			top_row.convert(Image.FORMAT_RF)
+			bottom_row.convert(Image.FORMAT_RF)
+			top_values = top_row.get_data().to_float32_array()
+			bottom_values = bottom_row.get_data().to_float32_array()
+			previous_y = top
+		var values := PackedFloat32Array()
+		values.resize(area.size.x * 4)
+		for x in range(area.size.x):
+			var height := lerpf(lerpf(top_values[columns[x]], top_values[next_columns[x]], weights[x]), lerpf(bottom_values[columns[x]], bottom_values[next_columns[x]], weights[x]), coordinate - top)
+			values[x * 4] = height
+			values[x * 4 + 1] = height
+			values[x * 4 + 2] = height
+			values[x * 4 + 3] = 1.0
+		var row := Image.create_from_data(area.size.x, 1, false, Image.FORMAT_RGBAF, values.to_byte_array())
+		result.blit_rect(row, Rect2i(0, 0, area.size.x, 1), Vector2i(0, y))
+	return result
+
 func sample(channel: StringName, uv: Vector2, repeat_texture: bool) -> Color:
 	var image: Image = _images.get(channel)
 	if not image:
@@ -150,6 +229,18 @@ func sample(channel: StringName, uv: Vector2, repeat_texture: bool) -> Color:
 	var mapped := uv
 	if repeat_texture:
 		mapped = Vector2(fposmod(uv.x, 1.0), fposmod(uv.y, 1.0))
+	if channel == &"heightmap":
+		var coordinate := mapped * Vector2(image.get_size()) - Vector2(0.5, 0.5)
+		var corner := Vector2i(coordinate.floor())
+		var fraction := coordinate - Vector2(corner)
+		var samples := PackedFloat32Array()
+		for delta in [Vector2i.ZERO, Vector2i(1, 0), Vector2i(0, 1), Vector2i.ONE]:
+			var p: Vector2i = corner + delta
+			p.x = posmod(p.x, image.get_width()) if repeat_texture else clampi(p.x, 0, image.get_width() - 1)
+			p.y = posmod(p.y, image.get_height()) if repeat_texture else clampi(p.y, 0, image.get_height() - 1)
+			samples.append(image.get_pixelv(p).r)
+		var height := lerpf(lerpf(samples[0], samples[1], fraction.x), lerpf(samples[2], samples[3], fraction.x), fraction.y)
+		return Color(height, height, height, 1)
 	var pixel := Vector2i(
 		clampi(floori(mapped.x * image.get_width()), 0, image.get_width() - 1),
 		clampi(floori(mapped.y * image.get_height()), 0, image.get_height() - 1)

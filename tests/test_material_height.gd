@@ -51,7 +51,7 @@ func height_coverage() -> void:
 	check(output.heightmap.get_pixel(0, 0).r == 1, "unpainted height causes no parallax shift")
 	check(absf(output.heightmap.get_pixel(4, 3).r - 0.5) < 0.01, "shared coverage and group opacity blend height depth")
 	var preview := Preview.new().composite(target, Rect2i(1, 1, 5, 4), &"heightmap")
-	preview.convert(Image.FORMAT_R8)
+	preview.convert(Image.FORMAT_RF)
 	check(preview.get_data() == output.heightmap.get_region(Rect2i(1, 1, 5, 4)).get_data(), "cached region matches reference height")
 	target.add_paint_layer("Color", solid(target.size, Color.RED))
 	check(target.composite_channels().heightmap.get_data() == output.heightmap.get_data(), "color painting does not change depth")

@@ -5,12 +5,17 @@ extends Control
 signal stroke_committed(previous_image: Image)
 signal drawing_gesture_finished()
 var prepare_drawing_layer: Callable
+var material_fill_requested: Callable
 var material_coverage_mode := false
 var material_paint_mode := false
+var material_source_loading := false
 var material_strength := 1.0
 var material_fill_reference: Image
 var material_dirty_rect := Rect2i()
 var material_preview_dirty_rect := Rect2i()
+var _wrapped_brush_key := ""
+var _wrapped_brush_samples := PackedVector2Array()
+var _wrapped_brush_coverage := PackedFloat64Array()
 var material_texture_repeat := false
 var _uv_stroke_repeat := false
 signal canvas_size_changed(size: Vector2i)
@@ -932,9 +937,9 @@ func has_visible_pixels() -> bool:
 	var image: Image = _display_image_cache
 	if not image or image.is_empty():
 		image = _make_display_image(_image)
-	# Image.get_used_rect() performs the alpha scan natively and avoids both a
-	# full-resolution duplicate and millions of interpreted get_pixel() calls.
-	return image.get_used_rect().has_area()
+	# Only visibility is needed, not the bounds of every nontransparent pixel.
+	# Stop at the first visible texel instead of scanning the whole 4K document.
+	return not image.is_invisible()
 
 
 func set_image(image: Image) -> void:
@@ -3430,6 +3435,7 @@ func _unwrapped_uv_pixel(uv: Vector2) -> Vector2i:
 
 
 func _draw_stroke_preview() -> void:
+	if is_material_loading(): return
 	if not _has_preview or _is_drawing or _is_shape_previewing:
 		return
 
@@ -3475,12 +3481,12 @@ func _draw_stroke_preview() -> void:
 
 
 func _draw_external_hover_preview() -> void:
+	if is_material_loading(): return
 	if not _external_hover_visible or _is_drawing or _is_shape_previewing:
 		return
 	var display_scale := _get_display_scale()
 	if display_scale <= 0.0:
 		return
-	_draw_external_hover_island_outline(display_scale)
 	var preview_pixel := _uv_to_image_pixel(_external_hover_uv)
 	var preview_color := Color.WHITE if _is_eraser_tool() else brush_color
 	if _is_eraser_tool():
@@ -3560,39 +3566,6 @@ func _draw_eyedropper_swatch_checker(swatch_rect: Rect2) -> void:
 			)
 			var color := Color(0.68, 0.68, 0.68, 1.0) if (x + y) % 2 == 0 else Color(0.46, 0.46, 0.46, 1.0)
 			draw_rect(cell, color, true)
-
-
-func _draw_external_hover_island_outline(display_scale: float) -> void:
-	var edges := {}
-	for triangle in _external_hover_triangles:
-		if triangle.size() < 3:
-			continue
-		for i in range(triangle.size()):
-			_add_external_hover_edge(edges, triangle[i], triangle[(i + 1) % triangle.size()])
-	for edge_value in edges.values():
-		var edge: Array = edge_value
-		if int(edge[2]) != 1:
-			continue
-		var from_uv: Vector2 = edge[0]
-		var to_uv: Vector2 = edge[1]
-		var from_point := _image_rect.position + Vector2(from_uv.x * _image_rect.size.x, from_uv.y * _image_rect.size.y)
-		var to_point := _image_rect.position + Vector2(to_uv.x * _image_rect.size.x, to_uv.y * _image_rect.size.y)
-		draw_line(from_point, to_point, Color(1.0, 0.72, 0.18, 0.95), maxf(1.0, display_scale * 0.08), true)
-
-
-func _add_external_hover_edge(edges: Dictionary, from_uv: Vector2, to_uv: Vector2) -> void:
-	var from_key := _external_hover_uv_key(from_uv)
-	var to_key := _external_hover_uv_key(to_uv)
-	var edge_key := from_key + ">" + to_key if from_key < to_key else to_key + ">" + from_key
-	if edges.has(edge_key):
-		var edge: Array = edges[edge_key]
-		edge[2] = int(edge[2]) + 1
-	else:
-		edges[edge_key] = [from_uv, to_uv, 1]
-
-
-func _external_hover_uv_key(uv: Vector2) -> String:
-	return "%d,%d" % [roundi(uv.x * 1000000.0), roundi(uv.y * 1000000.0)]
 
 
 func _draw_brush_coverage_preview(center: Vector2i, color: Color) -> void:
@@ -5080,6 +5053,9 @@ func _apply_pattern_preset(preset: int) -> void:
 
 func _flood_fill(start: Vector2i, color: Color, apply_mirror := true, apply_fill_style := true, wrap_edges := false) -> bool:
 	wrap_edges = wrap_edges or (material_coverage_mode and material_texture_repeat)
+	if material_coverage_mode and material_fill_requested.is_valid() and _image.get_width() * _image.get_height() >= 1024 * 1024:
+		material_fill_requested.call(start, apply_mirror, wrap_edges)
+		return false
 	if material_coverage_mode:
 		apply_fill_style = false
 		color = Color.WHITE
@@ -6104,6 +6080,9 @@ func _stamp_uv_3d(center: Vector2i, triangle_uvs: PackedVector2Array, previous_t
 
 
 func _stamp_wrapped_uv(center: Vector2i, triangle_uvs: PackedVector2Array, apply_mirror := false, previous_triangle_uvs := PackedVector2Array()) -> void:
+	if brush_size <= 256:
+		_stamp_cached_wrapped_uv(center, triangle_uvs, apply_mirror, previous_triangle_uvs)
+		return
 	var radius := maxf(0.5, float(brush_size) * 0.5)
 	var extent := ceili(radius + (0.0 if pixel_perfect else 1.0))
 	var triangle := PackedVector2Array()
@@ -6125,6 +6104,47 @@ func _stamp_wrapped_uv(center: Vector2i, triangle_uvs: PackedVector2Array, apply
 	for pixel in coverage_by_pixel:
 		if apply_mirror: _paint_mirrored_pixel(pixel.x, pixel.y, brush_color, coverage_by_pixel[pixel], _is_eraser_tool())
 		elif _can_paint_pixel(pixel): _paint_pixel(pixel.x, pixel.y, brush_color, coverage_by_pixel[pixel], _is_eraser_tool())
+
+
+func _stamp_cached_wrapped_uv(center: Vector2i, triangle_uvs: PackedVector2Array, apply_mirror: bool, previous_triangle_uvs: PackedVector2Array) -> void:
+	# A single bounded footprint cache; placement, selection, strength and erase
+	# still go through the same pixel writer. No approximation of soft coverage.
+	var key := str([brush_size, brush_head, pixel_perfect, brush_hardness, brush_touch_pixels])
+	var radius := maxf(0.5, float(brush_size) * 0.5)
+	var extent := ceili(radius + (0.0 if pixel_perfect else 1.0))
+	if key != _wrapped_brush_key:
+		_wrapped_brush_key = key
+		_wrapped_brush_samples.clear()
+		_wrapped_brush_coverage.clear()
+		for y in range(-extent, extent + 1):
+			for x in range(-extent, extent + 1):
+				var coverage := _get_brush_pixel_coverage(Vector2i.ZERO, Vector2i(x, y), radius)
+				if coverage > 0:
+					_wrapped_brush_samples.append(Vector2i(x, y))
+					_wrapped_brush_coverage.append(coverage)
+	var triangle := PackedVector2Array()
+	for uv in triangle_uvs: triangle.append(Vector2(_document_rect.position) + uv * Vector2(_document_rect.size))
+	var previous := PackedVector2Array()
+	for uv in previous_triangle_uvs: previous.append(Vector2(_document_rect.position) + uv * Vector2(_document_rect.size))
+	var inside := _document_rect.encloses(Rect2i(center - Vector2i.ONE * extent, Vector2i.ONE * (extent * 2 + 1)))
+	var overlaps_tiles := extent * 2 + 1 > _document_rect.size.x or extent * 2 + 1 > _document_rect.size.y
+	var coverage_by_pixel := {}
+	var erase := _is_eraser_tool()
+	for i in _wrapped_brush_samples.size():
+		var sample := center + Vector2i(_wrapped_brush_samples[i])
+		var coverage := _wrapped_brush_coverage[i]
+		if triangle.size() == 3 and not _pixel_touches_triangle_2d(sample, triangle[0], triangle[1], triangle[2]):
+			if previous.size() != 3 or not _pixel_touches_triangle_2d(sample, previous[0], previous[1], previous[2]): continue
+		var pixel := sample if inside else _document_rect.position + Vector2i(posmod(sample.x - _document_rect.position.x, _document_rect.size.x), posmod(sample.y - _document_rect.position.y, _document_rect.size.y))
+		if overlaps_tiles:
+			coverage_by_pixel[pixel] = maxf(coverage, coverage_by_pixel.get(pixel, 0.0))
+		elif apply_mirror:
+			_paint_mirrored_pixel(pixel.x, pixel.y, brush_color, coverage, erase)
+		elif _can_paint_pixel(pixel):
+			_paint_pixel(pixel.x, pixel.y, brush_color, coverage, erase)
+	for pixel in coverage_by_pixel:
+		if apply_mirror: _paint_mirrored_pixel(pixel.x, pixel.y, brush_color, coverage_by_pixel[pixel], erase)
+		elif _can_paint_pixel(pixel): _paint_pixel(pixel.x, pixel.y, brush_color, coverage_by_pixel[pixel], erase)
 
 
 func _get_brush_pixel_coverage(center: Vector2i, pixel: Vector2i, radius: float) -> float:
@@ -6408,8 +6428,12 @@ func _can_paint_pixel(pixel: Vector2i) -> bool:
 
 
 func _paint_pixel(x: int, y: int, color: Color, coverage: float, erase := false) -> bool:
-	var current: Color = _image.get_pixel(x, y)
 	var coverage_index := y * _image.get_width() + x
+	# Most overlapping brush stamps revisit already covered pixels. Avoid the
+	# native pixel read and color work when this sample cannot change the stroke.
+	if _is_drawing and not stroke_overlap_enabled and _stroke_start_image and not _is_shape_preview_rasterizing:
+		if coverage_index >= 0 and coverage_index < _stroke_coverage.size() and clampf(coverage, 0.0, 1.0) <= _stroke_coverage[coverage_index]: return false
+	var current: Color = _image.get_pixel(x, y)
 	if _is_shape_preview_rasterizing and not _shape_preview_original_pixels.has(coverage_index):
 		_shape_preview_original_pixels[coverage_index] = current
 	var base := current
@@ -7013,7 +7037,19 @@ func _rotate_handle_has_point(local_position: Vector2) -> bool:
 	return local_position.distance_to(_get_rotate_handle_center(local_rect)) <= SELECTION_HANDLE_SIZE
 
 
+func is_material_loading() -> bool:
+	return material_source_loading and material_paint_mode and active_tool in [ToolMode.BRUSH, ToolMode.ERASER, ToolMode.FILL]
+
+
+func set_material_source_loading(value: bool) -> void:
+	material_source_loading = value
+	_update_canvas_mouse_visibility()
+	mouse_default_cursor_shape = Control.CURSOR_ARROW if _navigator_hovered else _get_cursor_shape_at_position(_preview_position)
+	queue_redraw()
+
+
 func _get_base_cursor_shape() -> int:
+	if is_material_loading(): return Control.CURSOR_BUSY
 	if active_tool == ToolMode.PAN:
 		return Control.CURSOR_DRAG
 	if active_tool == ToolMode.TEXT:
@@ -7024,6 +7060,7 @@ func _get_base_cursor_shape() -> int:
 func _get_cursor_shape_at_position(local_position: Vector2) -> int:
 	if _is_panning or active_tool == ToolMode.PAN:
 		return Control.CURSOR_DRAG
+	if is_material_loading(): return Control.CURSOR_BUSY
 	if _is_transforming_selection:
 		if _selection_transform_mode == SelectionTransformMode.MOVE:
 			return Control.CURSOR_MOVE
@@ -7480,7 +7517,7 @@ func _set_canvas_mouse_hidden(hidden: bool) -> void:
 
 
 func _update_canvas_mouse_visibility() -> void:
-	_set_canvas_mouse_hidden(_has_preview and (_uses_brush_hover_preview() or _is_shape_previewing))
+	_set_canvas_mouse_hidden(not is_material_loading() and _has_preview and (_uses_brush_hover_preview() or _is_shape_previewing))
 
 
 func _zoom_at_position(new_zoom: float, local_position: Vector2) -> void:

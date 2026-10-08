@@ -38,7 +38,7 @@ static func composite_region(nodes: Array, size: Vector2i, region: Rect2i, defau
 	output.roughness.convert(Image.FORMAT_R8)
 	output.metallic.convert(Image.FORMAT_R8)
 	output.ao.convert(Image.FORMAT_R8)
-	output.heightmap.convert(Image.FORMAT_R8)
+	output.heightmap.convert(Image.FORMAT_RF)
 	if Source.NormalMap.has_maps(nodes): Source.NormalMap.normalize_composite(output.normal)
 	output["ok"] = true
 	output["region"] = region
@@ -67,7 +67,7 @@ static func _valid_nodes(nodes: Array, depth: int) -> bool:
 static func _buffers(size: Vector2i) -> Dictionary:
 	var result := {}
 	for channel in CHANNELS:
-		var image := Image.create_empty(size.x, size.y, false, Image.FORMAT_RGBA8)
+		var image := Image.create_empty(size.x, size.y, false, Image.FORMAT_RGBAF if channel == &"heightmap" else Image.FORMAT_RGBA8)
 		image.fill(Color.TRANSPARENT)
 		result[channel] = image
 	return result
@@ -112,6 +112,11 @@ static func _render_material(layer: MaterialLayer, size: Vector2i, area: Rect2i,
 	var coverage := layer.get_coverage_region(area).get_data()
 	var source := layer.get_source()
 	for channel in channels:
+		if channel == &"heightmap":
+			var height := source.sample_region(channel, size, area, layer.uv_scale, layer.uv_offset, layer.repeat_texture)
+			Source.HeightMap.apply_coverage(height, coverage)
+			result[channel] = height
+			continue
 		if not source.has_image(channel):
 			# Constants need no UV math or per-pixel color evaluation. Only the
 			# shared alpha mask is copied; Image.fill supplies the channel values.
@@ -143,6 +148,13 @@ static func _render_material(layer: MaterialLayer, size: Vector2i, area: Rect2i,
 
 
 static func _blend(destination: Image, source: Image, opacity: float, position: Vector2i) -> void:
+	if source.get_format() == Image.FORMAT_RGBAF:
+		if opacity < 0.999999:
+			var values := source.get_data().to_float32_array()
+			for i in range(3, values.size(), 4): values[i] *= opacity
+			source = Image.create_from_data(source.get_width(), source.get_height(), false, Image.FORMAT_RGBAF, values.to_byte_array())
+		destination.blend_rect(source, Rect2i(Vector2i.ZERO, source.get_size()), position)
+		return
 	# Match the legacy RGBA8 compositor exactly, including opacity quantization.
 	if opacity < 0.999999:
 		var bytes := source.get_data()

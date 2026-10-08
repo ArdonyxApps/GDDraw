@@ -91,7 +91,7 @@ func round_trip_and_sharing() -> void:
 		if str(entry).begins_with("materials/images/"): assets += 1
 	check(assets == 2, "shared coverage and map bytes are stored once")
 	var manifest: Dictionary = JSON.parse_string(build.files[Document.MANIFEST_PATH].get_string_from_utf8())
-	check(manifest.format_version == 8, "archive declares format eight")
+	check(manifest.format_version == 9, "archive declares format nine")
 	var legacy_files: Dictionary = build.files.duplicate(true)
 	manifest.format_version = 5
 	legacy_files[Document.MANIFEST_PATH] = JSON.stringify(manifest).to_utf8_buffer()

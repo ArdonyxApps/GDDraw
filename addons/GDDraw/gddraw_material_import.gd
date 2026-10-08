@@ -3,6 +3,7 @@ extends RefCounted
 ## Discovery is metadata-only. Decode only the selected maps; never extract ZIPs.
 const Library := preload("res://addons/GDDraw/gddraw_material_library.gd")
 const IMAGE_EXTENSIONS := ["png", "jpg", "jpeg", "webp"]
+const UNSUPPORTED_IMAGE_EXTENSIONS := ["exr", "hdr", "tif", "tiff", "tga", "dds"]
 const MAX_FILES := 512
 const MAX_FILE_BYTES := 64 * 1024 * 1024
 const MAX_ARCHIVE_BYTES := 256 * 1024 * 1024
@@ -12,10 +13,10 @@ const ALIASES := {
 	"albedo": ["base_color", "basecolour", "basecolor", "albedo", "diffuse", "diff", "color", "colour", "col"],
 	"roughness": ["roughness", "rough", "rgh"],
 	"metallic": ["metallic", "metalness", "metal"],
-	"normal": ["normal_gl", "normal_dx", "nor_gl", "nor_dx", "normalgl", "normaldx", "normal", "norm", "nrm", "nor"],
+	"normal": ["normal_opengl", "normal_directx", "normal_open_gl", "normal_direct_x", "nor_opengl", "nor_directx", "normal_gl", "normal_dx", "nor_gl", "nor_dx", "normalgl", "normaldx", "normal", "norm", "nrm", "nor"],
 	"ao": ["ambient_occlusion", "ambientocclusion", "occlusion", "ao"],
 	"heightmap": ["heightmap", "height", "displacement", "displace", "disp"],
-	"unsupported": [ "emission", "emissive", "specular", "spec", "glossiness", "gloss", "smoothness", "opacity", "alpha", "orm", "arm"]
+	"unsupported": [ "emission", "emissive", "specular", "spec", "glossiness", "gloss", "smoothness", "opacity", "alpha", "orm", "arm", "preview", "thumbnail", "render"]
 }
 
 static func discover(paths: PackedStringArray) -> Dictionary:
@@ -29,7 +30,7 @@ static func discover(paths: PackedStringArray) -> Dictionary:
 		var manifest := zip_manifest(paths[0])
 		if not manifest.ok: return manifest
 		for entry in manifest.files:
-			if entry.get_extension().to_lower() in IMAGE_EXTENSIONS:
+			if entry.get_extension().to_lower() in IMAGE_EXTENSIONS + UNSUPPORTED_IMAGE_EXTENSIONS:
 				files.append({"path": paths[0], "entry": entry, "label": entry})
 	else:
 		for path in paths:
@@ -44,7 +45,7 @@ static func discover(paths: PackedStringArray) -> Dictionary:
 				siblings.sort()
 				for file in siblings:
 					var path := paths[0].get_base_dir().path_join(file)
-					if file.get_extension().to_lower() in IMAGE_EXTENSIONS and path != paths[0] and identify(path).key == preferred_key:
+					if file.get_extension().to_lower() in IMAGE_EXTENSIONS + UNSUPPORTED_IMAGE_EXTENSIONS and path != paths[0] and identify(path).key == preferred_key:
 						files.append({"path": path, "label": file})
 						if files.size() > MAX_FILES: return failure("Too many related textures. Select the desired maps explicitly.")
 	var groups := {}
@@ -57,12 +58,21 @@ static func discover(paths: PackedStringArray) -> Dictionary:
 			groups[info.key] = {"name": info.name, "label": info.label, "maps": maps, "unassigned": [], "ignored": []}
 		file["normal_convention"] = info.normal_convention
 		var group: Dictionary = groups[info.key]
+		var extension := str(file.get("entry", file.path)).get_extension().to_lower()
+		if extension in UNSUPPORTED_IMAGE_EXTENSIONS:
+			group.ignored.append(str(file.label) + " (" + extension.to_upper() + " is not supported; use PNG, JPEG or WebP)")
+			continue
 		if info.channel == "unsupported": group.ignored.append(file.label)
 		elif info.channel.is_empty(): group.unassigned.append(file)
 		else: group.maps[StringName(info.channel)].append(file)
 	var sets: Array[Dictionary] = []
+	# Keep all decodable images available for manual assignment, including files
+	# in another detected set and normal-convention alternatives. Classification
+	# guides defaults; it must not prevent the user from correcting a guess.
+	var candidates: Array = files.filter(func(file): return str(file.get("entry", file.path)).get_extension().to_lower() in IMAGE_EXTENSIONS)
 	for key in groups:
 		var group: Dictionary = groups[key]
+		group["candidates"] = candidates
 		# GL and DX describe the same normal map. Prefer explicitly authored GL;
 		# do not present the alternate convention as a duplicate material/set.
 		var gl: Array = group.maps[&"normal"].filter(func(file): return file.normal_convention == "gl")
@@ -83,17 +93,28 @@ static func identify(path: String) -> Dictionary:
 	var stem := path.get_file().get_basename().to_snake_case().to_lower().replace("-", "_").replace(" ", "_").replace(".", "_")
 	var channel := ""
 	var convention := "gl"
+	var match_start := -1
+	var match_end := -1
+	var matched_alias := ""
 	for candidate in ALIASES:
 		for alias in ALIASES[candidate]:
 			var expression := RegEx.new()
-			expression.compile("(^|_)" + alias + "(_|$)")
-			var found := expression.search(stem)
-			if found:
-				channel = candidate
-				if candidate == "normal": convention = "dx" if alias.ends_with("dx") else ("gl" if alias.ends_with("gl") else "unspecified")
-				stem = stem.substr(0, found.get_start()) + "_" + stem.substr(found.get_end())
-				break
-		if not channel.is_empty(): break
+			expression.compile("(^|_)(" + alias + ")(?=_|$)")
+			for found in expression.search_all(stem):
+				# Prefer the rightmost channel suffix, then the longest compound
+				# alias (base_color over color, normal_opengl over normal).
+				var start: int = found.get_start(2)
+				var end: int = found.get_end(2)
+				if alias == "metal" and start == 0 and end < stem.length(): continue
+				if end > match_end or (end == match_end and start < match_start):
+					channel = candidate
+					match_start = start
+					match_end = end
+					matched_alias = alias
+	if match_start >= 0:
+		if channel == "normal":
+			convention = "dx" if matched_alias.ends_with("dx") or matched_alias.ends_with("directx") or matched_alias.ends_with("direct_x") else ("gl" if matched_alias.ends_with("gl") else "unspecified")
+		stem = stem.substr(0, match_start) + "_" + stem.substr(match_end)
 	var resolution := ""
 	var tokens := PackedStringArray()
 	for token in stem.split("_", false):
@@ -111,21 +132,51 @@ static func identify(path: String) -> Dictionary:
 	return {"key": parent.to_lower() + "/" + base + ":" + resolution, "name": title, "label": label + " — " + parent.get_file(), "channel": channel, "normal_convention": convention}
 
 static func load_set(group: Dictionary, assignments: Dictionary) -> Dictionary:
+	return materialize_set(decode_set(group, assignments))
+
+## A single validated ZIP reader is shared by all selected maps, then closed on every exit.
+static func decode_set(group: Dictionary, assignments: Dictionary, job = null) -> Dictionary:
+	var archives := {}
+	var result := _decode_set(group, assignments, archives, job)
+	for archive in archives.values(): archive.reader.close()
+	return result
+
+static func preview_image(input: Image) -> Image:
+	var result: Image = input.duplicate()
+	var longest := maxi(result.get_width(), result.get_height())
+	if longest > 512:
+		result.resize(maxi(1, roundi(result.get_width() * 512.0 / longest)), maxi(1, roundi(result.get_height() * 512.0 / longest)), Image.INTERPOLATE_BILINEAR)
+	return result
+
+## Live creation preview uses the selected output dimensions, not the small import placeholder.
+static func resize_preview_images(images: Dictionary, requested: Vector2i, job, height_path := "") -> Dictionary:
+	if requested != Vector2i.ZERO and (requested.x <= 0 or requested.y <= 0 or requested.x > Library.Source.MAX_DIMENSION or requested.y > Library.Source.MAX_DIMENSION or requested.x * requested.y > MAX_PIXELS):
+		return failure("Choose dimensions up to 16384 per edge and 64 megapixels.")
+	var output := {}
+	for channel in images:
+		if job.cancelled(): return Library.Job.cancellation()
+		var pixels: Image = images[channel].duplicate()
+		if channel == &"heightmap":
+			var decoded := Library.height_image(pixels, height_path, job)
+			if not decoded.ok: return decoded
+			pixels = decoded.image
+		if pixels.is_compressed() and pixels.decompress() != OK: return failure("Could not decode the preview texture.")
+		pixels.clear_mipmaps()
+		if requested != Vector2i.ZERO and pixels.get_size() != requested:
+			pixels.resize(requested.x, requested.y, Image.INTERPOLATE_TRILINEAR)
+			pixels.clear_mipmaps()
+		output[channel] = pixels
+	return {"ok": true, "images": output}
+
+## GPU uploads happen only on the main thread. Original images remain available for saving.
+static func materialize_set(decoded: Dictionary, small_previews := false) -> Dictionary:
+	if not decoded.ok: return decoded
 	var material := StandardMaterial3D.new()
-	material.resource_name = group.name
-	var labels := {}
-	var messages := PackedStringArray()
-	for channel in Library.Source.CHANNELS:
-		if not assignments.has(channel): continue
-		var loaded := load_texture(assignments[channel])
-		if not loaded.ok: return loaded
-		if channel == &"normal":
-			var directx: bool = assignments[channel].get("normal_convention", "gl") == "dx"
-			if directx: loaded.texture = ImageTexture.create_from_image(Library.Source.NormalMap.convert_input(loaded.texture.get_image(), true))
-			if directx: messages.append("DirectX normal map converted to OpenGL by flipping its green channel.")
-		material.set(str(channel) + "_texture", loaded.texture)
+	material.resource_name = decoded.name
+	var images: Dictionary = decoded.previews if small_previews else decoded.images
+	for channel in images:
+		material.set(str(channel) + "_texture", ImageTexture.create_from_image(images[channel]))
 		if channel in [&"roughness", &"metallic"]: material.set(channel, 1.0)
-		labels[channel] = assignments[channel].label
 	material.normal_enabled = material.normal_texture != null
 	material.ao_enabled = material.ao_texture != null
 	material.heightmap_enabled = material.heightmap_texture != null
@@ -133,25 +184,57 @@ static func load_set(group: Dictionary, assignments: Dictionary) -> Dictionary:
 	material.heightmap_scale = Library.Source.HeightMap.DEFAULT_SCALE
 	material.heightmap_min_layers = 16
 	material.heightmap_max_layers = 32
+	return {"ok": true, "material": material, "images": decoded.images, "labels": decoded.labels, "message": decoded.message}
+
+static func load_texture(file: Dictionary) -> Dictionary:
+	var archives := {}
+	var result := load_image(file, archives)
+	for archive in archives.values(): archive.reader.close()
+	if not result.ok: return result
+	return {"ok": true, "texture": ImageTexture.create_from_image(result.image)}
+
+static func _decode_set(group: Dictionary, assignments: Dictionary, archives: Dictionary, job) -> Dictionary:
+	var images := {}
+	var previews := {}
+	var labels := {}
+	var messages := PackedStringArray()
+	for channel in Library.Source.CHANNELS:
+		if not assignments.has(channel): continue
+		if job and not job.report("Loading " + Library.Source.channel_label(channel) + "…", float(Library.Source.CHANNELS.find(channel)) / Library.Source.CHANNELS.size()): return Library.Job.cancellation()
+		var loaded := load_image(assignments[channel], archives, channel == &"heightmap", job)
+		if not loaded.ok: return loaded
+		if channel == &"normal":
+			var directx: bool = assignments[channel].get("normal_convention", "gl") == "dx"
+			if directx: loaded.image = Library.Source.NormalMap.convert_input(loaded.image, true)
+			if directx: messages.append("DirectX normal map converted to OpenGL by flipping its green channel.")
+		images[channel] = loaded.image
+		previews[channel] = preview_image(loaded.image)
+		labels[channel] = assignments[channel].label
 	if group.get("assumed_albedo", false): messages.append("Unclassified image assigned to Albedo; review its assignment.")
 	if not group.ignored.is_empty(): messages.append("Unsupported maps left out: " + ", ".join(group.ignored) + ".")
 	if not group.unassigned.is_empty(): messages.append("Unclassified files were not assigned automatically.")
 	for channel in Library.Source.CHANNELS:
-		if not assignments.has(channel): messages.append(Library.Source.channel_label(channel) + (" uses a flat surface; no texture assigned." if channel in [&"normal", &"heightmap"] else " uses its constant value; no texture assigned."))
-	return {"ok": true, "material": material, "labels": labels, "message": "\n".join(messages)}
+		if not assignments.has(channel):
+			if channel == &"normal" and assignments.has(&"heightmap"):
+				messages.append("No normal map assigned. Displacement will derive smooth lighting from Height; a matching normal map can add finer detail.")
+			else: messages.append(Library.Source.channel_label(channel) + (" uses a flat surface; no texture assigned." if channel in [&"normal", &"heightmap"] else " uses its constant value; no texture assigned."))
+	if job and job.cancelled(): return Library.Job.cancellation()
+	return {"ok": true, "name": group.name, "images": images, "previews": previews, "labels": labels, "message": "\n".join(messages)}
 
-static func load_texture(file: Dictionary) -> Dictionary:
+static func load_image(file: Dictionary, archives: Dictionary, height_precision := false, job = null) -> Dictionary:
 	var bytes: PackedByteArray
 	var extension := str(file.get("entry", file.path)).get_extension().to_lower()
 	if file.has("entry"):
-		var manifest := zip_manifest(file.path)
-		if not manifest.ok: return manifest
-		if file.entry not in manifest.files: return failure("The ZIP changed; import it again.")
-		var reader := ZIPReader.new()
-		if reader.open(file.path) != OK: return failure("Could not open the ZIP.")
-		bytes = reader.read_file(file.entry)
-		reader.close()
-		if bytes.size() != int(manifest.files[file.entry]): return failure("A ZIP entry is damaged or incomplete: " + str(file.entry))
+		if not archives.has(file.path):
+			var manifest := zip_manifest(file.path)
+			if not manifest.ok: return manifest
+			var reader := ZIPReader.new()
+			if reader.open(file.path) != OK: return failure("Could not open the ZIP.")
+			archives[file.path] = {"reader": reader, "files": manifest.files}
+		var archive: Dictionary = archives[file.path]
+		if file.entry not in archive.files: return failure("The ZIP changed; import it again.")
+		bytes = archive.reader.read_file(file.entry)
+		if bytes.size() != int(archive.files[file.entry]): return failure("A ZIP entry is damaged or incomplete: " + str(file.entry))
 	else:
 		var input := FileAccess.open(file.path, FileAccess.READ)
 		if not input or input.get_length() > MAX_FILE_BYTES: return failure("Texture is unreadable or exceeds 64 MiB: " + str(file.path))
@@ -161,6 +244,8 @@ static func load_texture(file: Dictionary) -> Dictionary:
 	if dimensions.x <= 0 or dimensions.y <= 0 or dimensions.x > Library.Source.MAX_DIMENSION or dimensions.y > Library.Source.MAX_DIMENSION or dimensions.x * dimensions.y > MAX_PIXELS:
 		return failure("Unreadable image header or texture exceeds 64 megapixels: " + str(file.label))
 	var image := Image.new()
+	if height_precision and extension == "png" and bytes.size() >= 33 and bytes[24] == 16:
+		return preload("res://addons/GDDraw/gddraw_height_png.gd").decode(bytes, job)
 	var error := ERR_FILE_UNRECOGNIZED
 	match extension:
 		"png": error = image.load_png_from_buffer(bytes)
@@ -169,7 +254,7 @@ static func load_texture(file: Dictionary) -> Dictionary:
 	if error != OK or image.is_empty() or image.get_size() != dimensions: return failure("Could not decode texture: " + str(file.label))
 	if image.get_format() not in [Image.FORMAT_R8, Image.FORMAT_RG8, Image.FORMAT_RGB8, Image.FORMAT_RGBA8, Image.FORMAT_L8, Image.FORMAT_LA8]:
 		return failure("HDR textures are not supported in this pass.")
-	return {"ok": true, "texture": ImageTexture.create_from_image(image)}
+	return {"ok": true, "image": image}
 
 static func image_dimensions(bytes: PackedByteArray, extension: String) -> Vector2i:
 	if extension == "png" and bytes.size() >= 24 and bytes.slice(0, 8) == PackedByteArray([137, 80, 78, 71, 13, 10, 26, 10]):
@@ -257,19 +342,20 @@ static func safe_archive_name(path: String) -> bool:
 
 static func import_material(path: String) -> Dictionary:
 	var local := ProjectSettings.localize_path(path)
-	if not ResourceLoader.exists(local, "StandardMaterial3D"): return failure("Choose a readable StandardMaterial3D .tres/.res resource.")
+	if not ResourceLoader.exists(local, "Material"): return failure("Choose a readable Godot material .tres/.res resource.")
 	var dependencies := ResourceLoader.get_dependencies(local)
 	var missing := PackedStringArray()
 	for dependency in dependencies:
 		var parts := dependency.split("::")
 		var target: String = parts[parts.size() - 1]
-		if target.get_extension().to_lower() in ["gd", "cs", "gdshader", "gdextension"]: return failure("Scripted and shader materials cannot be imported.")
+		if target.get_extension().to_lower() in ["gd", "cs", "gdextension"]: return failure("Scripted materials cannot be imported.")
 		if not local.begins_with("res://") and target.begins_with("res://"):
 			missing.append(target + " (belongs to the source project)")
 		elif not ResourceLoader.exists(target): missing.append(target)
 	if not missing.is_empty(): return failure("Locate these dependencies in Godot, then import the material from this project:\n" + "\n".join(missing))
-	var original = ResourceLoader.load(local, "StandardMaterial3D", ResourceLoader.CACHE_MODE_IGNORE)
-	if not original is StandardMaterial3D or original.get_script() or original.next_pass: return failure("Choose a readable, unscripted, single-pass StandardMaterial3D.")
+	var resource := ResourceLoader.load(local, "Material", ResourceLoader.CACHE_MODE_IGNORE)
+	var original := Library.Displacement.standard(resource)
+	if not original or original.get_script() or original.next_pass: return failure("Choose StandardMaterial3D or an unmodified GDDraw displacement material.")
 	var material := StandardMaterial3D.new()
 	var copied := ["albedo_color", "roughness", "metallic", "normal_enabled", "normal_scale", "ao_enabled", "heightmap_enabled", "heightmap_scale", "heightmap_flip_texture", "heightmap_deep_parallax", "heightmap_min_layers", "heightmap_max_layers", "uv1_scale", "uv1_offset", "texture_repeat"]
 	var labels := {}
@@ -285,9 +371,13 @@ static func import_material(path: String) -> Dictionary:
 		elif property.usage & PROPERTY_USAGE_STORAGE and not key.begins_with("resource_") and not key.begins_with("metadata/") and key != "script" and original.get(key) != material.get(key):
 			ignored.append(key.capitalize())
 	material.resource_name = original.resource_name if not original.resource_name.is_empty() else path.get_file().get_basename().capitalize()
-	var validation := Library.resolve(material)
+	Library.Displacement.attach(material, Library.Displacement.settings(original))
+	var validation := Library.validate_settings(material)
 	if not validation.ok: return validation
-	return {"ok": true, "material": material, "labels": labels, "message": "Imported supported material settings." if ignored.is_empty() else "Not carried over: " + ", ".join(ignored) + ". Albedo, Roughness, Metallic, Normal, AO, Height and UV placement are supported."}
+	var message := "Imported supported material settings." if ignored.is_empty() else "Not carried over: " + ", ".join(ignored) + ". Albedo, Roughness, Metallic, Normal, AO, Height and UV placement are supported."
+	if resource is ShaderMaterial and resource.get_meta(Library.Displacement.VERSION, 0) < Library.Displacement.CURRENT_VERSION:
+		message += "\nCreating this material upgrades its displacement shading while retaining Amount, Midlevel and textures. The original file stays unchanged."
+	return {"ok": true, "material": material, "labels": labels, "message": message}
 
 static func failure(message: String) -> Dictionary:
 	return {"ok": false, "message": message}

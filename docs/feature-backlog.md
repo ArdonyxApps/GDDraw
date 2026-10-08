@@ -1,6 +1,42 @@
 # GDDraw Feature Backlog
 
-## Current release target: 0.4.0
+## Current release target: 0.5.0
+
+Material painting progress is recorded in
+[`0.5.0-material-painting.md`](0.5.0-material-painting.md).
+
+## 0.5.0: Preserve displacement edges
+
+Moved into the 0.5.0 static-mesh implementation pass.
+
+- [x] Add optional **Preserve edges** and **Edge width** controls to smoothly
+  reduce displacement to zero at protected sharp edges and incompatible seams.
+- [x] Detect edges on the target mesh, with cached
+  preparation rather than repeated analysis during painting.
+- [x] Store mesh-specific edge distances in prepared ArrayMesh CUSTOM0 data.
+  A standalone material cannot identify arbitrary mesh seams without additional
+  data or mesh preparation. Preserve existing source meshes and vertex attributes.
+- [x] Validate boxes, capped cylinders (cap/side separation and overhanging rims),
+  planes, smooth spheres, UV seams, and shared materials on
+  different meshes. Keep protection optional: it flattens a narrow border and
+  still requires sufficient subdivisions for displacement within each face.
+
+The first pass supports static meshes up to 500,000 vertices and rejects existing
+CUSTOM0 data, skinning, blend shapes, and generated LODs. Further work can extend
+attribute allocation and animated/LOD support. CSG roots use explicit static
+copies; their retained hidden originals keep collisions. Preparation adds no
+subdivisions and does not change collision shapes.
+
+## Post-0.5.0: 2D material channel editing
+
+- [ ] Open a material as a 2D document with a channel selector and editable
+  layers per channel, after resolving unsaved work in the current document.
+- [ ] Support creating a material through this workflow and saving separate
+  channel outputs. Preserve normal-map semantics and float height precision.
+- [ ] Define document persistence, undo, and material updates before exposing
+  direct channel editing. Deferred beyond 0.5.0; no later version assigned.
+
+## Historical release target: 0.4.0
 
 The accepted scope and implementation gates are recorded in
 [`0.4.0-release-plan.md`](0.4.0-release-plan.md): continuous cross-object

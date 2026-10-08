@@ -3,31 +3,31 @@ extends RefCounted
 ## Linear tangent-space directions, stored as opaque RGBA8 OpenGL normal maps.
 const FLAT := Color(128.0 / 255.0, 128.0 / 255.0, 1.0, 1.0)
 
-static func prepare(input: Image, strength := 1.0, directx := false) -> Image:
+static func prepare(input: Image, strength := 1.0, directx := false, job = null) -> Image:
 	var image: Image = input.duplicate()
 	image.convert(Image.FORMAT_RGBA8)
-	var bytes := image.get_data()
+	# Native packing lets the inner loop replace one RGBA pixel at a time.
+	var pixels := image.get_data().to_int32_array()
 	# RG has only 65,536 possible pairs. Compute each direction once rather than
 	# repeating vector reconstruction/normalization for millions of pixels.
 	var lookup := PackedInt32Array()
 	lookup.resize(65536)
-	lookup.fill(-1)
-	for i in range(0, bytes.size(), 4):
-		var key := bytes[i] | (bytes[i + 1] << 8)
-		var encoded := lookup[key]
-		if encoded == -1:
-			var x := bytes[i] / 127.5 - 1.0
-			var y := bytes[i + 1] / 127.5 - 1.0
-			if directx: y = -y
-			var normal := Vector3(x, y, sqrt(maxf(0, 1.0 - x * x - y * y))).normalized()
-			normal = Vector3(0, 0, 1).lerp(normal, strength).normalized()
-			encoded = roundi((normal.x * 0.5 + 0.5) * 255) | (roundi((normal.y * 0.5 + 0.5) * 255) << 8) | (roundi((normal.z * 0.5 + 0.5) * 255) << 16)
-			lookup[key] = encoded
-		bytes[i] = encoded & 255
-		bytes[i + 1] = (encoded >> 8) & 255
-		bytes[i + 2] = (encoded >> 16) & 255
-		bytes[i + 3] = 255
-	image.set_data(image.get_width(), image.get_height(), false, Image.FORMAT_RGBA8, bytes)
+	for start in range(0, pixels.size(), 65536):
+		# Cancel between small batches when a newer library selection replaces us.
+		if job and job.cancelled(): return null
+		for i in range(start, mini(start + 65536, pixels.size())):
+			var key := pixels[i] & 65535
+			var encoded := lookup[key]
+			if encoded == 0:
+				var x := (key & 255) / 127.5 - 1.0
+				var y := (key >> 8) / 127.5 - 1.0
+				if directx: y = -y
+				var normal := Vector3(x, y, sqrt(maxf(0, 1.0 - x * x - y * y))).normalized()
+				normal = Vector3(0, 0, 1).lerp(normal, strength).normalized()
+				encoded = roundi((normal.x * 0.5 + 0.5) * 255) | (roundi((normal.y * 0.5 + 0.5) * 255) << 8) | (roundi((normal.z * 0.5 + 0.5) * 255) << 16) | (255 << 24)
+				lookup[key] = encoded
+			pixels[i] = encoded
+	image.set_data(image.get_width(), image.get_height(), false, Image.FORMAT_RGBA8, pixels.to_byte_array())
 	return image
 
 static func convert_input(input: Image, directx: bool) -> Image:

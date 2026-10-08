@@ -238,6 +238,14 @@ func set_row_status(target_id: String, text: String, is_error := false) -> void:
 		item.set_text(COLUMN_STATUS, text)
 		item.set_custom_color(COLUMN_STATUS, Color(1.0, 0.42, 0.38) if is_error else Color(0.56, 0.82, 0.58))
 
+func set_material_action(target_id: String, updating: bool) -> void:
+	var item: TreeItem = _item_by_target_id.get(target_id)
+	if not item: return
+	var row: Dictionary = _rows[int(item.get_metadata(COLUMN_INCLUDE))]
+	var action := "Update" if updating else "Export"
+	item.set_text(COLUMN_ACTION, action + (" Material" if row.get("export_only", false) else " & Assign"))
+	item.set_tooltip_text(COLUMN_ACTION, "Update the previously exported material. Choose a new destination to export a copy. Previous textures are retained for undo." if updating else "Export six PNG textures and a material, retaining GDDraw displacement shader settings when present. Original assets stay intact.")
+
 
 func set_busy(busy: bool, message := "", completed := 0, total := 1) -> void:
 	texture_tree.mouse_filter = Control.MOUSE_FILTER_IGNORE if busy else Control.MOUSE_FILTER_STOP
@@ -284,7 +292,7 @@ func _rebuild_tree() -> void:
 			item.set_icon_max_width(COLUMN_TEXTURE, 28)
 		if row.get("material_surface", false):
 			item.set_text(COLUMN_ACTION, "Export Material" if row.get("export_only", false) else "Export & Assign")
-			item.set_tooltip_text(COLUMN_ACTION, "Create six PNG textures and a new StandardMaterial3D; assign to every listed binding. Original assets stay intact. Save the scene afterwards.")
+			item.set_tooltip_text(COLUMN_ACTION, "Create six PNG textures and a material, retaining displacement shader settings; assign to every listed binding. Original assets stay intact. Save the scene afterwards.")
 		else:
 			item.set_cell_mode(COLUMN_ACTION, TreeItem.CELL_MODE_RANGE)
 			item.set_text(COLUMN_ACTION, "Save,Save As & Reassign")

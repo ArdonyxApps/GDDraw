@@ -9,6 +9,8 @@ const MAX_CACHE_BYTES := 32 * 1024 * 1024
 static var _tiles := {}
 static var _bytes := 0
 static var samples := 0
+## Workers use private samplers and never touch the shared UI tile cache.
+var shared_cache := true
 
 
 static func workspace(mask: Image) -> Image:
@@ -46,7 +48,7 @@ static func coverage(image: Image) -> Image:
 
 
 func render_layer(payload, size: Vector2i, area: Rect2i, channel: StringName = &"albedo", mask_workspace: Image = null) -> Image:
-	var result := Image.create_empty(area.size.x, area.size.y, false, Image.FORMAT_RGBA8)
+	var result := Image.create_empty(area.size.x, area.size.y, false, Image.FORMAT_RGBAF if channel == &"heightmap" else Image.FORMAT_RGBA8)
 	if area.size.x > TILE or area.size.y > TILE:
 		for y in range(area.position.y, area.end.y, TILE):
 			for x in range(area.position.x, area.end.x, TILE):
@@ -68,6 +70,9 @@ func render_layer(payload, size: Vector2i, area: Rect2i, channel: StringName = &
 	if mask_workspace:
 		if mask_image.detect_alpha() == Image.ALPHA_NONE: return result
 	elif mask.count(255) == mask.size(): return result
+	if channel == &"heightmap":
+		Source.HeightMap.apply_coverage(result, mask, mask_workspace != null)
+		return result
 	var bytes := result.get_data()
 	for i in range(area.size.x * area.size.y): bytes[i * 4 + 3] = mask[i * 4 + 3] if mask_workspace else mask[i]
 	result.set_data(area.size.x, area.size.y, false, Image.FORMAT_RGBA8, bytes)
@@ -76,6 +81,7 @@ func render_layer(payload, size: Vector2i, area: Rect2i, channel: StringName = &
 
 func _source_tile(payload, size: Vector2i, area: Rect2i, channel: StringName) -> Image:
 	var source = payload.get_source()
+	if not shared_cache: return source.sample_region(channel, size, area, payload.uv_scale, payload.uv_offset, payload.repeat_texture)
 	var key: String = source.get_fingerprint() + JSON.stringify([size.x, size.y, area.position.x, area.position.y, payload.uv_scale.x, payload.uv_scale.y, payload.uv_offset.x, payload.uv_offset.y, payload.repeat_texture, channel])
 	if _tiles.has(key):
 		var cached: Image = _tiles[key]
@@ -84,11 +90,11 @@ func _source_tile(payload, size: Vector2i, area: Rect2i, channel: StringName) ->
 		return cached
 	var result: Image = source.sample_region(channel, size, area, payload.uv_scale, payload.uv_offset, payload.repeat_texture)
 	samples += 1
-	var storage := area.size.x * area.size.y * 4
+	var storage := area.size.x * area.size.y * (16 if channel == &"heightmap" else 4)
 	while _bytes + storage > MAX_CACHE_BYTES and not _tiles.is_empty():
 		var oldest: String = _tiles.keys()[0]
 		var image: Image = _tiles[oldest]
-		_bytes -= image.get_width() * image.get_height() * 4
+		_bytes -= image.get_width() * image.get_height() * (16 if image.get_format() == Image.FORMAT_RGBAF else 4)
 		_tiles.erase(oldest)
 	_tiles[key] = result
 	_bytes += storage
@@ -98,7 +104,7 @@ func _source_tile(payload, size: Vector2i, area: Rect2i, channel: StringName) ->
 func composite(target, region: Rect2i, channel: StringName, override_id := "", mask_workspace: Image = null) -> Image:
 	var result := _compose_nodes(target.nodes, target.size, region, channel, override_id, mask_workspace)
 	if channel != &"albedo":
-		var background := Image.create_empty(region.size.x, region.size.y, false, Image.FORMAT_RGBA8)
+		var background := Image.create_empty(region.size.x, region.size.y, false, Image.FORMAT_RGBAF if channel == &"heightmap" else Image.FORMAT_RGBA8)
 		var value: float = target.channel_defaults.get(channel, 0.0 if channel == &"metallic" else 1.0)
 		background.fill(Source.NormalMap.FLAT if channel == &"normal" else Color(value, value, value, 1))
 		background.blend_rect(result, Rect2i(Vector2i.ZERO, region.size), Vector2i.ZERO)
@@ -108,7 +114,7 @@ func composite(target, region: Rect2i, channel: StringName, override_id := "", m
 
 
 func _compose_nodes(nodes: Array, size: Vector2i, region: Rect2i, channel: StringName, override_id: String, mask_workspace: Image, legacy_transparent := false) -> Image:
-	var result := Image.create_empty(region.size.x, region.size.y, false, Image.FORMAT_RGBA8)
+	var result := Image.create_empty(region.size.x, region.size.y, false, Image.FORMAT_RGBAF if channel == &"heightmap" else Image.FORMAT_RGBA8)
 	# Legacy canvas buffers use transparent white. Opaque imported groups expose
 	# that otherwise invisible RGB, so their empty pixels must use the same seed.
 	if legacy_transparent: result.fill(Color.TRANSPARENT)

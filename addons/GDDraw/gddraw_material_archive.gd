@@ -16,6 +16,7 @@ static func encode(state: Dictionary, files: Dictionary) -> Dictionary:
 		"albedo": [albedo.r, albedo.g, albedo.b, 1.0],
 		"roughness": source.get_value(&"roughness"), "metallic": source.get_value(&"metallic"),
 		"ao": source.get_value(&"ao"),
+		"displacement": source.get_displacement(),
 		"maps": {},
 	}
 	for channel in Source.CHANNELS:
@@ -53,10 +54,11 @@ static func decode(value: Variant, reader: ZIPReader, entries: PackedStringArray
 	if not source:
 		var maps := {}
 		for channel in recipe.maps:
-			var result := _read_image(recipe.maps[channel], reader, entries, channel in Source.SCALAR_CHANNELS)
+			var result := _read_image(recipe.maps[channel], reader, entries, channel in Source.SCALAR_CHANNELS, channel == &"heightmap")
 			if not result.ok: return result
 			maps[channel] = result.image
-		source = Source.create(Color(color[0], color[1], color[2], color[3]), recipe.roughness, recipe.metallic, maps, recipe.get("ao", 1.0))
+		if not recipe.get("displacement", {}) is Dictionary: return _error("Invalid displacement settings.")
+		source = Source.create(Color(color[0], color[1], color[2], color[3]), recipe.roughness, recipe.metallic, maps, recipe.get("ao", 1.0), recipe.get("displacement", {}))
 		if not source: return _error("Unsupported material source data.")
 		sources[source_key] = source
 	var mask := _read_image(value.get("coverage"), reader, entries, true)
@@ -70,6 +72,12 @@ static func decode(value: Variant, reader: ZIPReader, entries: PackedStringArray
 
 
 static func _store_image(image: Image, files: Dictionary) -> Dictionary:
+	if image.get_format() == Image.FORMAT_RF:
+		var raw := image.get_data()
+		if raw.size() > MAX_IMAGE_BYTES: return _error("Height image exceeds the archive limit.")
+		var raw_path := "materials/images/" + Source.digest(raw) + ".rf32"
+		files[raw_path] = raw
+		return {"ok": true, "descriptor": {"path": raw_path, "size": [image.get_width(), image.get_height()], "encoding": "rf32"}}
 	var bytes := image.save_png_to_buffer()
 	if bytes.is_empty() or bytes.size() > MAX_IMAGE_BYTES: return _error("Could not encode material image.")
 	var path := "materials/images/" + Source.digest(bytes) + ".png"
@@ -77,7 +85,7 @@ static func _store_image(image: Image, files: Dictionary) -> Dictionary:
 	return {"ok": true, "descriptor": {"path": path, "size": [image.get_width(), image.get_height()]}}
 
 
-static func _read_image(value: Variant, reader: ZIPReader, entries: PackedStringArray, scalar: bool) -> Dictionary:
+static func _read_image(value: Variant, reader: ZIPReader, entries: PackedStringArray, scalar: bool, height_precision := false) -> Dictionary:
 	if not value is Dictionary or not _valid_vector(value.get("size")): return _error("Invalid material image descriptor.")
 	var dimensions: Array = value.size
 	for dimension in dimensions:
@@ -87,6 +95,14 @@ static func _read_image(value: Variant, reader: ZIPReader, entries: PackedString
 	if not path.begins_with("materials/images/") or path.contains("..") or path.contains("\\") or path.contains(":") or path not in entries:
 		return _error("Missing material image or unsafe path.")
 	var bytes := reader.read_file(path)
+	if value.get("encoding", "") == "rf32":
+		if not height_precision or bytes.size() > MAX_IMAGE_BYTES or bytes.size() != int(dimensions[0]) * int(dimensions[1]) * 4:
+			return _error("Invalid float height image size or channel.")
+		if path.get_file() != Source.digest(bytes) + ".rf32": return _error("Height image checksum mismatch.")
+		var height_image := Image.create_from_data(int(dimensions[0]), int(dimensions[1]), false, Image.FORMAT_RF, bytes)
+		if not Source.HeightMap.valid(height_image): return _error("Invalid float height values.")
+		return {"ok": true, "image": height_image}
+	if not str(value.get("encoding", "")).is_empty(): return _error("Unsupported material image encoding.")
 	if bytes.size() < 24 or bytes.size() > MAX_IMAGE_BYTES: return _error("Invalid material image size.")
 	# Check PNG signature and declared dimensions before the decoder allocates.
 	if bytes.slice(0, 8) != PackedByteArray([137, 80, 78, 71, 13, 10, 26, 10]): return _error("Invalid material PNG.")

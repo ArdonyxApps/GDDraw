@@ -18,7 +18,11 @@ class EditorHistory:
 var output_dir := ""
 
 func _run() -> void:
-	if "--imported" in OS.get_cmdline_user_args():
+	if "--finish-update" in OS.get_cmdline_user_args():
+		finish_imported_update()
+	elif "--verify-update" in OS.get_cmdline_user_args():
+		verify_imported_update()
+	elif "--imported" in OS.get_cmdline_user_args():
 		imported_round_trip()
 	else:
 		output_dir = "res://material_export_fixture/run_%d" % Time.get_ticks_usec()
@@ -50,7 +54,30 @@ func export_2d() -> void:
 	check(FileAccess.file_exists(output_dir + "/flat.tres") and FileAccess.file_exists(output_dir + "/flat.gddraw"), "2D export saves material plus editable document")
 	var material: StandardMaterial3D = ResourceLoader.load(output_dir + "/flat.tres", "StandardMaterial3D", ResourceLoader.CACHE_MODE_IGNORE)
 	check(material.uv1_scale == Vector3.ONE and absf(material.metallic_texture.get_image().get_pixel(2, 2).r - 0.8) < 0.005, "2D material uses baked scalar maps and identity placement")
-	check(not target.binding.has("material_surface") and not target.binding.has("material_export"), "2D export does not create a scene binding")
+	check(not target.binding.has("material_surface") and target.binding.has("material_export"), "2D remembers export without creating a scene binding")
+	var reopened = dock._layer_session.get_script().new()
+	check(Document.load_into_session(output_dir + "/flat.gddraw", reopened).ok, "2D exported artwork reopens")
+	dock._layer_session = reopened
+	target = reopened.get_active_target()
+	check(Export.remembered_destination(target) == output_dir + "/flat.tres", "reopened 2D artwork remembers destination")
+	var before_edit: Dictionary = reopened.capture_state()
+	target.set_node_opacity(target.selected_layer_id, 0.5)
+	dock._sync_canvas_to_active_layer()
+	dock._show_material_export_review()
+	rows = dock._save_3d_batch_dialog.get_plan()
+	check(rows[0].destination == output_dir + "/flat.tres", "2D review defaults to previous export")
+	var item: TreeItem = dock._save_3d_batch_dialog._item_by_target_id[target.target_id]
+	check(item.get_text(dock._save_3d_batch_dialog.COLUMN_ACTION) == "Update Material", "2D review labels repeat export Update Material")
+	dock._on_3d_batch_save_all_requested()
+	for frame in range(30):
+		dock._advance_3d_batch_save_workflow()
+		if dock._batch_texture_save_stage == dock.BatchTextureSaveStage.IDLE: break
+	check(dock._batch_texture_save_context.get("failures", []).is_empty() and target.binding.material_export.content_key == Export.content_key(target), "2D batch updates saved export")
+	var latest_receipt: Dictionary = target.binding.material_export.duplicate(true)
+	dock._restore_layer_session(before_edit)
+	target = dock._layer_session.get_active_target()
+	check(target.binding.material_export == latest_receipt and Export.content_key(target) != latest_receipt.content_key, "2D artwork undo preserves latest external export receipt")
+	check(Document.load_into_session(output_dir + "/flat.gddraw", reopened).ok and reopened.get_active_target().binding.material_export == latest_receipt, "updated 2D receipt persists in layered save")
 	dock.free()
 	await process_frame
 
@@ -75,7 +102,7 @@ func imported_round_trip() -> void:
 	var paths := Export.output_paths(output_dir + "/native.tres")
 	var textures := {}
 	for channel in Export.CHANNELS:
-		paths[channel] = output_dir + "/painted_" + str(channel) + ".png"
+		paths[channel] = Export.output_paths(output_dir + "/painted.tres")[channel]
 		textures[channel] = ResourceLoader.load(paths[channel], "Texture2D", ResourceLoader.CACHE_MODE_REPLACE)
 		check(textures[channel] is CompressedTexture2D, "real Godot texture import: " + str(channel))
 	var pending := {"paths": paths, "content_key": Export.content_key(target)}
@@ -97,7 +124,75 @@ func imported_round_trip() -> void:
 	check(instance.get_node("First").get_active_material(0).resource_path == paths.material, "saved scene reopens with exported material")
 	check(Document.load_into_session(output_dir + "/applied.gddraw", session).ok and coordinator.restore_session(session, null, instance).status == "ok", "saved scene and editable material artwork reattach together")
 	check(not coordinator.is_dirty(), "imported resource round trip keeps export baseline")
+	target = session.get_active_target()
+	target.set_node_opacity(target.selected_layer_id, 0.5)
+	pending = Export.write_textures(target, paths.material, coordinator.target_members[target.target_id])
+	check(pending.status == "ok" and pending.updating, "real imported material stages update")
+	if pending.status == "ok":
+		pending.erase("images")
+		var file := FileAccess.open(output_dir + "/pending-update.json", FileAccess.WRITE)
+		file.store_string(JSON.stringify(pending))
+		file.close()
+		check(Document.save_session(session, output_dir + "/pending-update.gddraw").ok, "save update artwork for import restart")
 	coordinator.clear()
+	instance.free()
+
+func finish_imported_update() -> void:
+	output_dir = FileAccess.get_file_as_string("user://material-export-fixture.txt")
+	var packed: PackedScene = load(output_dir + "/applied.tscn")
+	var instance := packed.instantiate()
+	root.add_child(instance)
+	var session = load("res://addons/GDDraw/gddraw_layer_session.gd").new()
+	var coordinator := Coordinator.new()
+	check(Document.load_into_session(output_dir + "/pending-update.gddraw", session).ok and coordinator.restore_session(session, null, instance).status == "ok", "native update artwork reattaches after imports")
+	var target = session.get_active_target()
+	var pending: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(output_dir + "/pending-update.json"))
+	var textures := {}
+	for channel in Export.CHANNELS:
+		textures[channel] = load(pending.paths[channel])
+		check(textures[channel] is CompressedTexture2D, "updated channel imported by Godot: " + str(channel))
+	var uid := ResourceLoader.get_resource_uid(pending.paths.material)
+	check(uid != -1, "editor import establishes a real material UID")
+	var history := EditorHistory.new()
+	var result := Export.finish(target, coordinator.target_members[target.target_id], pending, textures, history)
+	check(result.status == "ok", "native update publishes after imports: " + result.get("message", ""))
+	if result.status == "ok":
+		coordinator.material_exports[target.target_id] = result.record.duplicate(true)
+		check(ResourceLoader.get_resource_uid(pending.paths.material) == uid, "real material UID survives update")
+		for channel in Export.CHANNELS:
+			check(result.material.get(str(channel) + "_texture").resource_path == pending.paths[channel], "updated material references new PNG: " + str(channel))
+		packed = PackedScene.new()
+		check(packed.pack(instance) == OK and ResourceSaver.save(packed, output_dir + "/updated.tscn") == OK and Document.save_session(session, output_dir + "/updated-native.gddraw").ok, "updated scene and artwork save")
+		history.history.undo()
+		packed = PackedScene.new()
+		check(packed.pack(instance) == OK and ResourceSaver.save(packed, output_dir + "/undone-native.tscn") == OK, "native undone scene saves")
+		history.history.redo()
+		check(not coordinator.is_dirty(), "native redo restores clean updated baseline")
+		var unchanged := Export.write_textures(target, pending.paths.material, coordinator.target_members[target.target_id])
+		check(unchanged.status == "ok" and unchanged.timings.reused_channels == 6 and unchanged.written.is_empty(), "actual Godot imports retain reusable PNG receipts and settings")
+		Export.discard_pending(unchanged)
+	history.history.clear_history()
+	coordinator.clear()
+	instance.free()
+
+func verify_imported_update() -> void:
+	output_dir = FileAccess.get_file_as_string("user://material-export-fixture.txt")
+	var packed: PackedScene = load(output_dir + "/updated.tscn")
+	var instance := packed.instantiate()
+	root.add_child(instance)
+	var session = load("res://addons/GDDraw/gddraw_layer_session.gd").new()
+	var coordinator := Coordinator.new()
+	check(Document.load_into_session(output_dir + "/updated-native.gddraw", session).ok and coordinator.restore_session(session, null, instance).status == "ok", "fresh process reopens updated scene and artwork")
+	check(not coordinator.is_dirty() and Export.validate_export_destination(session.get_active_target(), output_dir + "/native.tres").is_empty(), "reopened native update is clean and reusable")
+	var material: StandardMaterial3D = instance.get_node("First").get_active_material(0)
+	check(absf(material.roughness_texture.get_image().get_pixel(2, 2).r - 0.39) < 0.01, "updated scene retains edited roughness pixels")
+	coordinator.clear()
+	instance.free()
+	packed = load(output_dir + "/undone-native.tscn")
+	instance = packed.instantiate()
+	material = instance.get_node("First").get_active_material(0)
+	check(absf(material.roughness_texture.get_image().get_pixel(2, 2).r - 0.18) < 0.01, "fresh process opens undone scene with previous roughness")
+	check(material.roughness_texture.resource_path == Export.output_paths(output_dir + "/painted.tres").roughness, "undone native scene keeps old immutable texture reference")
 	instance.free()
 
 func export_workflow() -> void:
@@ -197,6 +292,7 @@ func export_workflow() -> void:
 	check(coordinator.is_dirty(), "coverage opacity change requires a new export")
 	target.set_node_opacity(selected, 1)
 	check(not coordinator.is_dirty(), "restoring artwork matches saved export")
+	export_updates(dock, target, members, objects, history)
 	# Failed imports and changes during export never assign a partial material.
 	var second := Export.write_textures(target, output_dir + "/retry.tres", members)
 	check(second.status == "ok", "second fresh export writes")
@@ -262,3 +358,75 @@ func export_workflow() -> void:
 	dock.free()
 	source.free()
 	await process_frame
+
+func export_updates(dock, target, members: Array, objects: Array[MeshInstance3D], history) -> void:
+	var previous: Dictionary = target.binding.material_export.duplicate(true)
+	var path: String = previous.paths.material
+	var previous_material: Material = objects[0].get_active_material(0)
+	var original_uid := ResourceLoader.get_resource_uid(path)
+	var hashes := {}
+	for channel in Export.CHANNELS: hashes[channel] = FileAccess.get_sha256(previous.paths[channel])
+	target.binding.material_export.erase("material_sha256")
+	check(not Export.validate_export_destination(target, path).is_empty(), "legacy unverified receipt cannot overwrite an existing export")
+	target.binding.material_export = previous.duplicate(true)
+	check(Export.validate_export_destination(target, path).is_empty(), "verified owned export can be updated")
+	target.set_node_opacity(target.selected_layer_id, 0.5)
+	var pending := Export.write_textures(target, path, members)
+	check(pending.status == "ok" and pending.updating, "repeat export stages new texture revision")
+	if pending.status != "ok": return
+	check(FileAccess.get_sha256(path) == previous.material_sha256, "staging retains prior material file")
+	for channel in Export.CHANNELS:
+		check(pending.paths[channel] != previous.paths[channel] and FileAccess.get_sha256(previous.paths[channel]) == hashes[channel], "update preserves previous texture: " + str(channel))
+	check(Export.finish(target, members, pending, {}).status == "error" and FileAccess.get_sha256(path) == previous.material_sha256, "missing imported channels preserve previous export")
+	var textures := {}
+	for channel in Export.CHANNELS: textures[channel] = ImageTexture.create_from_image(pending.images[channel])
+	var finished := Export.finish(target, members, pending, textures, history)
+	check(finished.status == "ok", "update publishes and assigns the same material destination")
+	if finished.status != "ok": return
+	dock._texture_3d_layer_coordinator.material_exports[target.target_id] = finished.record.duplicate(true)
+	check(finished.material.resource_path == path and Export.remembered_destination(target) == path, "updated destination stays stable")
+	check(original_uid != -1 and ResourceLoader.get_resource_uid(path) == original_uid, "update preserves resource UID")
+	check(not dock._texture_3d_layer_coordinator.is_dirty(), "updated artwork and assignment match saved baseline")
+	check(history.history.undo(), "update assignment can undo")
+	var undone: Material = objects[0].get_active_material(0)
+	check(undone != finished.material and undone.resource_path.is_empty() and undone.albedo_texture == previous_material.albedo_texture, "update undo restores pathless snapshot with previous textures")
+	check(objects[1].get_active_material(0) == undone, "update undo preserves shared assignment")
+	var packed := PackedScene.new()
+	check(packed.pack(objects[0].get_parent()) == OK and ResourceSaver.save(packed, output_dir + "/undone.tscn") == OK, "undone scene saves")
+	var reloaded: PackedScene = ResourceLoader.load(output_dir + "/undone.tscn", "PackedScene", ResourceLoader.CACHE_MODE_IGNORE)
+	var instance := reloaded.instantiate()
+	check(instance.get_node("First").get_active_material(0).albedo_texture.get_image().get_data() == previous_material.albedo_texture.get_image().get_data(), "saved undone scene reopens with previous appearance")
+	instance.free()
+	history.history.redo()
+	check(not dock._texture_3d_layer_coordinator.is_dirty(), "redo restores latest exported assignment")
+	var rows: Array[Dictionary] = dock._build_3d_batch_save_plan(PackedStringArray(), true, true)
+	check(rows[0].destination == path, "3D review remembers updated destination")
+	var archive := output_dir + "/updated.gddraw"
+	var reopened = dock._layer_session.get_script().new()
+	check(Document.save_session(dock._layer_session, archive).ok and Document.load_into_session(archive, reopened).ok and Export.validate_export_destination(reopened.get_active_target(), path).is_empty(), "reopened artwork can update the same destination")
+	# External edits between staging and publishing must also be protected.
+	pending = Export.write_textures(target, path, members)
+	var saved := FileAccess.get_file_as_bytes(path)
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	file.store_buffer(saved)
+	file.store_string("\n; External editor change\n")
+	file.close()
+	var external_hash := FileAccess.get_sha256(path)
+	check(not Export.validate_export_destination(target, path).is_empty(), "external material edits block repeat export")
+	check(Export.finish(target, members, pending, textures, history).status == "error" and FileAccess.get_sha256(path) == external_hash, "external edit during import is preserved")
+	Export.discard_pending(pending)
+	var cleaned := true
+	for written in pending.written:
+		if FileAccess.file_exists(written): cleaned = false
+	check(cleaned and FileAccess.file_exists(finished.record.paths.albedo), "failed update cleans only its uncommitted textures")
+	file = FileAccess.open(path, FileAccess.WRITE)
+	file.store_buffer(saved)
+	file.close()
+	# Restore test artwork, then update again to exercise repeated receipts.
+	target.set_node_opacity(target.selected_layer_id, 1.0)
+	pending = Export.write_textures(target, path, members)
+	textures.clear()
+	for channel in Export.CHANNELS: textures[channel] = ImageTexture.create_from_image(pending.images[channel])
+	finished = Export.finish(target, members, pending, textures, history)
+	check(finished.status == "ok", "subsequent update reuses latest receipt")
+	if finished.status == "ok": dock._texture_3d_layer_coordinator.material_exports[target.target_id] = finished.record.duplicate(true)

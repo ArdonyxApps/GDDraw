@@ -7,10 +7,14 @@ const Payload := preload("res://addons/GDDraw/gddraw_material_layer.gd")
 
 static func sharing_key(material: Material) -> String:
 	if not material: return "missing"
+	var normalized := Library.Displacement.standard(material)
+	if normalized: material = normalized
 	# Compare authored settings without decoding textures during discovery. Resource
 	# labels/locality do not affect appearance; texture references are conservative:
 	# different resources stay separate even when their current pixels happen to match.
 	var parts := PackedStringArray([material.get_class()])
+	var displacement := Library.Displacement.settings(material)
+	if not displacement.is_empty(): parts.append(JSON.stringify(displacement))
 	for property in material.get_property_list():
 		var name: String = property.name
 		if not (int(property.usage) & PROPERTY_USAGE_STORAGE): continue
@@ -28,7 +32,7 @@ static func inspect_members(members: Array) -> Dictionary:
 		var session = member.get("session")
 		if not session or not is_instance_valid(session.source_node) or not session.source_node.is_inside_tree():
 			return _error("A source surface is no longer available.")
-		var material = session.material
+		var material = Library.Displacement.standard(session.material)
 		var resolved := Library.resolve(material)
 		if not resolved.ok: return _error("Material painting: " + resolved.message)
 		if session.uv_vertices.is_empty() or is_zero_approx(resolved.scale.x) or is_zero_approx(resolved.scale.y):
@@ -80,6 +84,7 @@ static func convert(target, surface: Dictionary) -> bool:
 	target.binding["material_surface"] = true
 	target.binding["material_surface_key"] = surface.key
 	target.binding["material_texture_repeat"] = bool(surface.get("repeat", false))
+	if not surface.get("displacement", {}).is_empty(): target.binding["material_displacement"] = surface.displacement.duplicate()
 	return true
 
 

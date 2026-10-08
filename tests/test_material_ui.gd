@@ -59,6 +59,7 @@ func library_and_editor() -> void:
 	panel.editor.textures[&"roughness"] = ImageTexture.create_from_image(solid(Vector2i(3, 2), Color(0.1, 0.5, 0.9)))
 	panel.editor.selectors[&"roughness"].select(1)
 	panel.editor._create()
+	await wait_task(panel.editor.task)
 	check(panel.chosen.name == "Painted copper" and panel.chosen.has("path"), "Create saves and selects a library material")
 	var saved := Library.resolve(ResourceLoader.load(panel.chosen.path, "StandardMaterial3D", ResourceLoader.CACHE_MODE_IGNORE))
 	check(saved.ok, "created resource reloads")
@@ -67,6 +68,7 @@ func library_and_editor() -> void:
 	check(absf(saved.source.sample(&"roughness", Vector2.ZERO, false).r - 0.25) < 0.01, "scalar texture retains selected channel and factor")
 	var bytes := FileAccess.get_file_as_bytes(panel.chosen.path)
 	panel.editor._create()
+	await wait_task(panel.editor.task)
 	check(FileAccess.get_file_as_bytes(panel.chosen.path) == bytes and panel.editor.notice.text.contains("exists"), "Create refuses to overwrite an existing material")
 	check(not Library.save_new(panel.chosen, Library.BUNDLED_FOLDER).ok, "bundled materials cannot be overwritten")
 	var library := Library.new()
@@ -212,6 +214,10 @@ func dock_workflow() -> void:
 	var target = dock._layer_session.get_active_target()
 	var node = target.get_selected_layer()
 	var coverage: PackedByteArray = node.material_payload.get_coverage_copy().get_data()
+	dock._panel_host.activate_panel("layers")
+	dock._select_paint_layer(target.target_id, node.id)
+	check(dock._panel_host.is_panel_active("layers") and dock._material_mode, "material layer selection keeps Layers visible while restoring material controls")
+	dock._panel_host.activate_panel("materials")
 	check(absf(node.material_payload.get_coverage_copy().get_pixel(2, 2).r - 0.4) < 0.01, "toolbar Strength affects actual painted coverage")
 	check(panel._editing_layer and panel.settings_button.tooltip_text.begins_with("Layer:"), "settings tooltip identifies selected layer")
 	panel.scale_x.value = 4
@@ -231,3 +237,10 @@ func dock_workflow() -> void:
 	check(panel.selected_preview.pending == null and panel.selected_preview.viewport.render_target_update_mode == SubViewport.UPDATE_DISABLED, "closing settings releases preview material and stops rendering")
 	dock.queue_free()
 	await process_frame
+
+
+func wait_task(task) -> void:
+	var deadline := Time.get_ticks_msec() + 10000
+	while task.busy() and Time.get_ticks_msec() < deadline:
+		await create_timer(0.01).timeout
+	check(not task.busy(), "material background work completes")

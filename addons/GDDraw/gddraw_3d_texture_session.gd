@@ -466,7 +466,7 @@ func _assign_active_texture(editor_plugin: EditorPlugin, next_texture: Texture2D
 			return material.albedo_texture == next_texture
 		var previous_material := material
 		var assigned: bool = target.assign_texture(editor_plugin, next_texture)
-		var active_material := target.get_material_for_slot(material_slot) as StandardMaterial3D
+		var active_material := preload("res://addons/GDDraw/gddraw_material_displacement.gd").standard(target.get_material_for_slot(material_slot))
 		if assigned and active_material and active_material.albedo_texture == next_texture:
 			material = active_material
 			target.material = active_material

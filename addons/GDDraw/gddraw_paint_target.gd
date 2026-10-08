@@ -6,6 +6,7 @@ const LayerNode := preload("res://addons/GDDraw/gddraw_layer_node.gd")
 const MaterialPayload := preload("res://addons/GDDraw/gddraw_material_layer.gd")
 const MaterialCompositor := preload("res://addons/GDDraw/gddraw_material_compositor.gd")
 const MaterialPreview := preload("res://addons/GDDraw/gddraw_material_preview.gd")
+var material_preview = MaterialPreview.new()
 const MAX_LAYER_DIMENSION := 16384
 const AlbedoTint := preload("res://addons/GDDraw/gddraw_albedo_tint.gd")
 
@@ -882,7 +883,7 @@ func paint_material_coverage(node_id: String, workspace: Image, region: Rect2i) 
 	if not payload: return false
 	# Rebuild only changed coverage. Large textured canvases must not resample
 	# every source tile when a short stroke touches one part of the layer.
-	var pixels := MaterialPreview.new().render_layer(payload, size, area)
+	var pixels := material_preview.render_layer(payload, size, area)
 	var image: Image = node.image.duplicate()
 	image.blit_rect(pixels, Rect2i(Vector2i.ZERO, area.size), area.position)
 	node.material_payload = payload
@@ -912,7 +913,7 @@ func _refresh_material_node(node) -> bool:
 	payload.opacity = 1.0
 	payload.visible = true
 	payload.locked = false
-	node.image = MaterialPreview.new().render_layer(payload, size, Rect2i(Vector2i.ZERO, size))
+	node.image = material_preview.render_layer(payload, size, Rect2i(Vector2i.ZERO, size))
 	node.eraser_source = _make_transparent_image()
 	return node.image != null
 

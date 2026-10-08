@@ -1,7 +1,9 @@
 @tool
 extends RefCounted
 ## Import project-owned StandardMaterial3D resources into independent snapshots.
+const Job := preload("res://addons/GDDraw/gddraw_material_job.gd")
 const Source := preload("res://addons/GDDraw/gddraw_material_source.gd")
+const Displacement := preload("res://addons/GDDraw/gddraw_material_displacement.gd")
 const AlbedoTint := preload("res://addons/GDDraw/gddraw_albedo_tint.gd")
 const DEFAULT_FOLDER := "res://gddraw/materials"
 const BUNDLED_FOLDER := "res://addons/GDDraw/resources/materials"
@@ -27,6 +29,7 @@ func scan(folder: String, bundled_folder := BUNDLED_FOLDER) -> void:
 		visited[path] = true
 		var directory := DirAccess.open(path)
 		if not directory: continue
+		if FileAccess.file_exists(path.path_join(".gdignore")): continue
 		var files := directory.get_files()
 		files.sort()
 		for file in files:
@@ -46,7 +49,7 @@ func resolve_entry(index: int) -> Dictionary:
 	if index < 0 or index >= entries.size(): return _error("Material is no longer in the library.")
 	var entry: Dictionary = entries[index]
 	if entry.has("source"): return entry.duplicate()
-	var material = ResourceLoader.load(entry.path, "StandardMaterial3D", ResourceLoader.CACHE_MODE_IGNORE)
+	var material = ResourceLoader.load(entry.path, "Material", ResourceLoader.CACHE_MODE_IGNORE)
 	var result := resolve(material)
 	if result.ok:
 		result["name"] = material.resource_name if not material.resource_name.is_empty() else entry.name
@@ -69,6 +72,7 @@ static func material_from_choice(choice: Dictionary) -> StandardMaterial3D:
 			image = Image.create_empty(1, 1, false, Image.FORMAT_R8)
 			image.fill(Color(source.get_value(channel), 0, 0, 1))
 		if image: material.set(str(channel) + "_texture", ImageTexture.create_from_image(image))
+		if image and channel == &"heightmap": Displacement.Center.remember(material.heightmap_texture, image)
 		if channel in [&"roughness", &"metallic"]: material.set(channel, 1.0 if image else source.get_value(channel))
 	material.normal_enabled = material.normal_texture != null
 	material.ao_enabled = material.ao_texture != null
@@ -78,37 +82,55 @@ static func material_from_choice(choice: Dictionary) -> StandardMaterial3D:
 	material.uv1_scale = Vector3(scale.x, scale.y, 1)
 	material.uv1_offset = Vector3(offset.x, offset.y, 0)
 	material.texture_repeat = choice.get("repeat", true)
+	Displacement.attach(material, choice.get("displacement", source.get_displacement()))
 	return material
 
 
 static func save_new(choice: Dictionary, folder: String) -> Dictionary:
+	var pending := prepare_save(choice, folder)
+	return finish_save(pending) if pending.ok else pending
+
+static func prepare_save(choice: Dictionary, folder: String, job = null) -> Dictionary:
 	var paths = preload("res://addons/GDDraw/gddraw_storage_paths.gd")
 	folder = paths.normalize_path(folder)
 	if not paths.is_writable_project_path(folder) or folder.contains(".."):
 		return _error("Choose a project material folder outside the plugin in Settings > File Paths.")
 	var title := str(choice.get("name", "")).strip_edges()
 	if title.is_empty(): return _error("Enter a material name.")
-	var stem := title.validate_filename().to_snake_case().strip_edges().replace(" ", "_").trim_suffix(".")
+	var stem := title.validate_filename().strip_edges().trim_suffix(".")
 	if stem.is_empty() or stem in [".", ".."]: return _error("Enter a valid material name.")
 	var destination := folder.path_join(stem)
 	var path := destination.path_join(stem + ".tres")
 	if FileAccess.file_exists(folder.path_join(stem + ".tres")) or FileAccess.file_exists(destination) or DirAccess.dir_exists_absolute(destination):
 		return _error("A material with that filename or folder already exists. Choose another name.")
-	var material := material_from_choice(choice)
-	if not material: return _error("Choose a valid material first.")
+	var source = choice.get("source")
+	if not source or not source.is_valid(): return _error("Choose a valid material first.")
+	var displacement = choice.get("displacement", source.get_displacement())
+	if not displacement is Dictionary or not Displacement.valid_settings(displacement): return _error("Invalid displacement settings.")
+	if not displacement.is_empty() and not source.has_image(&"heightmap"): return _error("Displacement requires a height map.")
+	if job and job.cancelled(): return Job.cancellation()
 	if DirAccess.make_dir_recursive_absolute(folder) != OK: return _error("The material folder could not be created.")
 	# Own only this newly created directory; rollback never touches existing assets.
 	if DirAccess.make_dir_absolute(destination) != OK: return _error("The material folder could not be created.")
-	var written: Array[String] = []
+	var written: Array[String] = [destination.path_join(".gdignore")]
+	var marker := FileAccess.open(written[0], FileAccess.WRITE)
+	if not marker: return _rollback_new(destination, written, "Could not prepare the material folder.")
+	marker.close()
 	var texture_dir := destination.path_join("textures")
 	for channel in Source.CHANNELS:
-		var texture: Texture2D = material.get(str(channel) + "_texture")
-		if not texture: continue
+		if job and not job.report("Saving " + Source.channel_label(channel) + "…", float(Source.CHANNELS.find(channel)) / Source.CHANNELS.size()):
+			_rollback_new(destination, written, "")
+			return Job.cancellation()
+		var image: Image = source.get_image_copy(channel)
+		if channel == &"ao" and not image and source.get_value(channel) != 1.0:
+			image = Image.create_empty(1, 1, false, Image.FORMAT_R8)
+			image.fill(Color(source.get_value(channel), 0, 0, 1))
+		if not image: continue
 		if DirAccess.make_dir_recursive_absolute(texture_dir) != OK:
 			return _rollback_new(destination, written, "The texture folder could not be created.")
-		var texture_path := texture_dir.path_join(str(channel) + ".png")
+		var texture_path := texture_dir.path_join(str(channel) + Source.HeightMap.extension(channel))
 		written.append(texture_path)
-		if texture.get_image().save_png(texture_path) != OK:
+		if Source.HeightMap.save(image, texture_path) != OK:
 			return _rollback_new(destination, written, "Could not save " + str(channel) + ".")
 		var config := ConfigFile.new()
 		config.set_value("remap", "importer", "texture")
@@ -120,23 +142,50 @@ static func save_new(choice: Dictionary, folder: String) -> Dictionary:
 		written.append(texture_path + ".import")
 		if config.save(texture_path + ".import") != OK:
 			return _rollback_new(destination, written, "Could not configure the texture import.")
-		# Keep the draft usable until Godot imports the new PNGs. ResourceSaver
-		# writes external references instead of embedding the image snapshots.
-		texture.take_over_path(texture_path)
-	written.append(path)
-	if ResourceSaver.save(material, path, ResourceSaver.FLAG_RELATIVE_PATHS) != OK:
-		return _rollback_new(destination, written, "The material could not be saved.")
-	return {"ok": true, "path": path, "material": material}
+	if job and job.cancelled():
+		_rollback_new(destination, written, "")
+		return Job.cancellation()
+	return {"ok": true, "pending": true, "path": path, "destination": destination, "written": written, "choice": choice}
+
+static func finish_save(pending: Dictionary) -> Dictionary:
+	if FileAccess.file_exists(pending.path): return abort_save(pending, "The destination appeared while saving. Choose another name.")
+	var material := material_from_choice(pending.choice)
+	if not material: return abort_save(pending, "Could not prepare the saved material.")
+	for channel in Source.CHANNELS:
+		var texture: Texture2D = material.get(str(channel) + "_texture")
+		if texture: texture.take_over_path(pending.destination.path_join("textures").path_join(str(channel) + Source.HeightMap.extension(channel)))
+	var output: Material = Displacement.output(material)
+	output.set_meta("gddraw_import_sources", pending.choice.get("import_sources", PackedStringArray()))
+	pending.written.append(pending.path)
+	if ResourceSaver.save(output, pending.path, ResourceSaver.FLAG_RELATIVE_PATHS) != OK:
+		return abort_save(pending, "The material could not be saved.")
+	# Publish only complete outputs to Godot's filesystem importer.
+	if DirAccess.remove_absolute(pending.destination.path_join(".gdignore")) != OK:
+		return abort_save(pending, "Could not publish the material folder.")
+	return {"ok": true, "path": pending.path, "material": output}
+
+static func abort_save(pending: Dictionary, message := "Operation cancelled.") -> Dictionary:
+	return _rollback_new(pending.destination, pending.written, message)
 
 static func _rollback_new(destination: String, written: Array[String], message: String) -> Dictionary:
-	for path in written: DirAccess.remove_absolute(path)
+	var marker := destination.path_join(".gdignore")
+	for path in written:
+		if path != marker: DirAccess.remove_absolute(path)
 	if DirAccess.dir_exists_absolute(destination.path_join("textures")): DirAccess.remove_absolute(destination.path_join("textures"))
+	if marker in written: DirAccess.remove_absolute(marker)
 	DirAccess.remove_absolute(destination)
 	return _error(message)
 
 
 static func resolve(material: Resource) -> Dictionary:
-	if not material is StandardMaterial3D: return _error("Only StandardMaterial3D is supported.")
+	var draft := capture(material)
+	return resolve_draft(draft) if draft.ok else draft
+
+static func validate_settings(material: Resource) -> Dictionary:
+	material = Displacement.standard(material)
+	if not material: return _error("Use StandardMaterial3D or an unmodified GDDraw displacement material.")
+	if not Displacement.valid_settings(Displacement.settings(material)): return _error("Invalid displacement settings.")
+	if not Displacement.settings(material).is_empty() and (not material.heightmap_enabled or not material.heightmap_texture): return _error("Displacement requires a height map.")
 	if material.get_script() or material.next_pass: return _error("Scripted and multipass materials are unsupported.")
 	if material.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED or material.blend_mode != BaseMaterial3D.BLEND_MODE_MIX:
 		return _error("Use an opaque material with Mix blending.")
@@ -153,56 +202,123 @@ static func resolve(material: Resource) -> Dictionary:
 			return _error("Use height depth between 0 and 16 for material painting.")
 		if material.heightmap_flip_tangent or material.heightmap_flip_binormal:
 			return _error("Height painting requires the default tangent and binormal orientation.")
-	var maps := {}
-	var tint: Color = material.albedo_color
-	if not Source.valid_unit(tint.r) or not Source.valid_unit(tint.g) or not Source.valid_unit(tint.b): return _error("HDR albedo is unsupported.")
-	tint.a = 1.0 # Opaque materials do not use texture/color alpha for coverage.
+	var scale := Vector2(material.uv1_scale.x, material.uv1_scale.y)
+	var offset := Vector2(material.uv1_offset.x, material.uv1_offset.y)
+	for vector in [scale, offset]:
+		if not vector.is_finite() or absf(vector.x) > 1000000 or absf(vector.y) > 1000000: return _error("Invalid UV placement.")
+	return {"ok": true, "scale": scale, "offset": offset, "repeat": material.texture_repeat, "displacement": Displacement.settings(material)}
+
+## Called on the main thread. Texture reads remain on the rendering thread boundary.
+static func capture(material: Resource, image_overrides: Dictionary = {}) -> Dictionary:
+	material = Displacement.standard(material)
+	var settings := validate_settings(material)
+	if not settings.ok: return settings
+	var images := {}
 	for channel in Source.CHANNELS:
-		if channel == &"normal" and not material.normal_enabled: continue
-		if channel == &"ao" and not material.ao_enabled: continue
-		if channel == &"heightmap" and not material.heightmap_enabled: continue
+		if channel in [&"normal", &"ao", &"heightmap"] and not material.get(str(channel) + "_enabled"): continue
 		var texture: Texture2D = material.get(str(channel) + "_texture")
 		if not texture: continue
-		var input := texture.get_image()
+		var input: Image = image_overrides[channel] if image_overrides.has(channel) else texture.get_image()
+		if not input or input.is_empty(): return _error("A source texture could not be read.")
+		images[channel] = input
+		if channel == &"heightmap": settings["height_path"] = texture.resource_path
+	var selectors := {}
+	for channel in [&"roughness", &"metallic", &"ao"]: selectors[channel] = material.get(str(channel) + "_texture_channel")
+	settings.merge({"images": images, "albedo": material.albedo_color, "roughness": material.roughness, "metallic": material.metallic, "normal_scale": material.normal_scale, "height_scale": material.heightmap_scale, "height_invert": material.heightmap_flip_texture, "selectors": selectors})
+	return settings
+
+## Pure CPU work on owned image copies. Safe to run without touching the scene tree.
+static func height_image(input: Image, path: String, job = null) -> Dictionary:
+	if path.get_extension().to_lower() == "png" and FileAccess.file_exists(path):
+		var file := FileAccess.open(path, FileAccess.READ)
+		if not file or file.get_length() > 64 * 1024 * 1024: return _error("Height PNG is unreadable or exceeds 64 MiB.")
+		var bytes := file.get_buffer(file.get_length())
+		if bytes.size() >= 33 and bytes[24] == 16:
+			return preload("res://addons/GDDraw/gddraw_height_png.gd").decode(bytes, job)
+	return {"ok": true, "image": input}
+
+static func resolve_draft(draft: Dictionary, job = null) -> Dictionary:
+	var timings := {}
+	var maximum := int(draft.get("max_texture_size", 0))
+	if maximum < 0 or maximum > Source.MAX_DIMENSION: return _error("Invalid maximum texture size.")
+	var requested: Vector2i = draft.get("texture_size", Vector2i.ZERO)
+	if requested != Vector2i.ZERO and (requested.x <= 0 or requested.y <= 0 or requested.x > Source.MAX_DIMENSION or requested.y > Source.MAX_DIMENSION or requested.x * requested.y > 64 * 1024 * 1024):
+		return _error("Texture dimensions must be positive, at most 16384 per edge, and at most 64 megapixels.")
+	var maps := {}
+	var tint: Color = draft.albedo
+	if not Source.valid_unit(tint.r) or not Source.valid_unit(tint.g) or not Source.valid_unit(tint.b): return _error("HDR albedo is unsupported.")
+	tint.a = 1.0
+	for channel in draft.images:
+		var started := Time.get_ticks_usec()
+		if job and not job.report("Preparing " + Source.channel_label(channel) + "…", float(Source.CHANNELS.find(channel)) / Source.CHANNELS.size()): return Job.cancellation()
+		var input: Image = draft.images[channel]
 		if not input or input.is_empty(): return _error("A source texture could not be read.")
 		input = input.duplicate()
 		if input.is_compressed() and input.decompress() != OK: return _error("A source texture could not be decompressed.")
+		if channel == &"heightmap":
+			var path := str(draft.get("height_path", ""))
+			var decoded := height_image(input, path, job)
+			if not decoded.ok: return decoded
+			input = decoded.image
+			if input.get_width() > Source.MAX_DIMENSION or input.get_height() > Source.MAX_DIMENSION: return _error("Height texture is too large.")
+			input.clear_mipmaps()
+			input.convert(Image.FORMAT_RF)
+			if not Source.HeightMap.valid(input): return _error("Height values must be finite and between 0 and 1.")
+			var height_size := requested if requested != Vector2i.ZERO else fitted_size(input.get_size(), maximum)
+			if height_size != input.get_size(): input.resize(height_size.x, height_size.y, Image.INTERPOLATE_TRILINEAR)
+			input.clear_mipmaps()
+			maps[channel] = Source.HeightMap.prepare(input, draft.height_scale, draft.height_invert)
+			timings[str(channel) + "_ms"] = (Time.get_ticks_usec() - started) / 1000.0
+			continue
 		if input.get_format() not in [Image.FORMAT_R8, Image.FORMAT_RG8, Image.FORMAT_RGB8, Image.FORMAT_RGBA8, Image.FORMAT_L8, Image.FORMAT_LA8]: return _error("HDR texture formats are unsupported.")
 		if input.get_width() > Source.MAX_DIMENSION or input.get_height() > Source.MAX_DIMENSION: return _error("A source texture is too large.")
 		input.clear_mipmaps()
 		input.convert(Image.FORMAT_RGBA8)
-		if channel == &"heightmap":
-			maps[channel] = Source.HeightMap.prepare(input, material.heightmap_scale, material.heightmap_flip_texture)
-			continue
+		var output_size := requested if requested != Vector2i.ZERO else fitted_size(input.get_size(), maximum)
+		if output_size != input.get_size():
+			# Filter the original image before channel conversion and PNG encoding.
+			# Normal RG is reconstructed and normalized by NormalMap.prepare below.
+			input.resize(output_size.x, output_size.y, Image.INTERPOLATE_TRILINEAR)
+			input.clear_mipmaps()
 		if channel == &"normal":
-			maps[channel] = Source.NormalMap.prepare(input, material.normal_scale)
+			maps[channel] = Source.NormalMap.prepare(input, draft.normal_scale, false, job)
+			timings[str(channel) + "_ms"] = (Time.get_ticks_usec() - started) / 1000.0
+			if job and job.cancelled(): return Job.cancellation()
 			continue
 		if channel == &"albedo":
 			AlbedoTint.apply(input, tint, true)
 			maps[channel] = input
+			timings[str(channel) + "_ms"] = (Time.get_ticks_usec() - started) / 1000.0
 			continue
-		var factor := 1.0 if channel == &"ao" else float(material.get(channel))
-		if material.get(str(channel) + "_texture_channel") == BaseMaterial3D.TEXTURE_CHANNEL_RED and factor == 1.0:
+		var factor := 1.0 if channel == &"ao" else float(draft[channel])
+		if draft.selectors[channel] == BaseMaterial3D.TEXTURE_CHANNEL_RED and factor == 1.0:
 			input.convert(Image.FORMAT_R8)
 			maps[channel] = input
+			timings[str(channel) + "_ms"] = (Time.get_ticks_usec() - started) / 1000.0
 			continue
 		var bytes := input.get_data()
 		var output := PackedByteArray()
 		output.resize(input.get_width() * input.get_height())
-		var selector := int(material.get(str(channel) + "_texture_channel"))
+		var selector := int(draft.selectors[channel])
 		for i in range(output.size()):
 			var value := bytes[i * 4 + clampi(selector, 0, 3)] / 255.0
 			if selector == BaseMaterial3D.TEXTURE_CHANNEL_GRAYSCALE: value = (bytes[i * 4] + bytes[i * 4 + 1] + bytes[i * 4 + 2]) / (3.0 * 255.0)
 			output[i] = roundi(value * factor * 255.0)
 		maps[channel] = Image.create_from_data(input.get_width(), input.get_height(), false, Image.FORMAT_R8, output)
-	var source = Source.create(tint, material.roughness, material.metallic, maps)
+		timings[str(channel) + "_ms"] = (Time.get_ticks_usec() - started) / 1000.0
+	var source_started := Time.get_ticks_usec()
+	var source = Source.create(tint, draft.roughness, draft.metallic, maps, 1.0, draft.get("displacement", {}))
+	timings["source_ms"] = (Time.get_ticks_usec() - source_started) / 1000.0
 	if not source: return _error("Invalid material values.")
-	var scale := Vector2(material.uv1_scale.x, material.uv1_scale.y)
-	var offset := Vector2(material.uv1_offset.x, material.uv1_offset.y)
-	for vector in [scale, offset]:
-		if not vector.is_finite() or absf(vector.x) > 1000000 or absf(vector.y) > 1000000: return _error("Invalid UV placement.")
-	return {"ok": true, "source": source, "scale": scale, "offset": offset, "repeat": material.texture_repeat}
+	if job and job.cancelled(): return Job.cancellation()
+	return {"ok": true, "source": source, "scale": draft.scale, "offset": draft.offset, "repeat": draft.repeat, "displacement": source.get_displacement(), "timings": timings}
 
+
+## A maximum edge length, never an instruction to upscale or make maps square.
+static func fitted_size(original: Vector2i, maximum: int) -> Vector2i:
+	var longest := maxi(original.x, original.y)
+	if maximum <= 0 or longest <= maximum: return original
+	return Vector2i(maxi(1, roundi(original.x * float(maximum) / longest)), maxi(1, roundi(original.y * float(maximum) / longest)))
 
 static func _error(message: String) -> Dictionary:
 	return {"ok": false, "message": message}

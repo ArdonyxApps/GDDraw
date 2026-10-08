@@ -98,7 +98,7 @@ func register_panel(id: String, title: String, icon: Texture2D, content: Control
 	return true
 
 
-func open_temporary_panel(id: String, title: String, icon: Texture2D, content: Control, rail_button: Button = null) -> void:
+func open_temporary_panel(id: String, title: String, icon: Texture2D, content: Control, rail_button: Button = null, activate := true) -> void:
 	if _temporary_id == id: return
 	if not _temporary_id.is_empty(): close_temporary_panel()
 	_temporary_layout = describe_layout()
@@ -106,10 +106,20 @@ func open_temporary_panel(id: String, title: String, icon: Texture2D, content: C
 	register_panel(id, title, icon, content, Vector2(240, 200), rail_button)
 	var group: Dictionary = get_panel_groups()[0]
 	group.tabs.append(id)
-	activate_panel(id)
+	if activate: activate_panel(id)
+	else:
+		group.closed.append(id)
+		_changed()
 
-func close_temporary_panel() -> void:
+func close_temporary_panel(restore_layout := true) -> void:
 	if _temporary_id.is_empty(): return
+	if is_panel_active(_temporary_id): restore_layout = true
+	if not restore_layout:
+		var id := _temporary_id
+		_temporary_id = ""
+		_temporary_layout = {}
+		unregister_panel(id)
+		return
 	var entry: Dictionary = panels[_temporary_id]
 	entry.content.reparent(parking)
 	entry.content.hide()

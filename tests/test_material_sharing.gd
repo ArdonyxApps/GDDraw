@@ -140,7 +140,7 @@ func sharing_workflow() -> void:
 	check(restored.get_texture_session(first_target.target_id).write_image_as(color_image, color_path).status == "ok", "partition Color Save As writes a fresh PNG")
 	var color_texture := ImageTexture.create_from_image(color_image)
 	color_texture.set_meta("gddraw_source_path", color_path)
-	check(restored.assign_partition_texture(first_target.target_id, color_image, color_path, color_texture, null).status == "ok", "Color Save As reassigns the partition")
+	check(restored.assign_target_texture(first_target.target_id, color_image, color_path, color_texture, null).status == "ok", "Color Save As reassigns the partition")
 	check(objects[0].get_active_material(0).albedo_texture == color_texture and objects[2].get_active_material(0).albedo_texture == color_texture, "Color Save As updates every matching binding")
 	check(objects[1].get_active_material(0).albedo_texture == atlas and atlas.get_image().get_pixel(4, 4) == Color.BLACK, "Color Save As leaves other partitions and source pixels untouched")
 	objects[0].set_surface_override_material(0, null)

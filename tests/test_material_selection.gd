@@ -25,7 +25,7 @@ func make_entry(title: String, color: Color, side := 128) -> Dictionary:
 
 func settle(panel) -> void:
 	var deadline := Time.get_ticks_msec() + 10000
-	while (panel.selection_loading or panel.selection._job or not panel.selection._active.is_empty() or not panel.selection._pending.is_empty()) and Time.get_ticks_msec() < deadline:
+	while (panel.selection_loading or panel.selection.details_busy() or panel.selection._job or not panel.selection._active.is_empty() or not panel.selection._pending.is_empty()) and Time.get_ticks_msec() < deadline:
 		await process_frame
 	check(not panel.selection_loading and panel.selection._active.is_empty() and panel.selection._pending.is_empty(),"selection work drains")
 

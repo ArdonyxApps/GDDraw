@@ -113,7 +113,7 @@ func tinted_gesture() -> void:
 	var reference: Dictionary = target.composite_channels()
 	for name in Export.CHANNELS:
 		var preview := MaterialPreview.new().composite(target, Rect2i(Vector2i.ZERO, target.size), name)
-		if name != &"albedo": preview.convert(Image.FORMAT_R8)
+		preview.convert(reference[name].get_format())
 		check(preview.get_data() == reference[name].get_data(), "preview and reference agree: " + str(name))
 	check(absf(reference.roughness.get_pixel(12, 12).r - 0.6) < 0.005 and absf(reference.metallic.get_pixel(12, 12).r - 0.25) < 0.005, "tint does not change scalar channels")
 	var region := Rect2i(3, 3, 8, 7)

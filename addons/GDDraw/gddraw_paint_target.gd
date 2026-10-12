@@ -831,7 +831,7 @@ func add_material_layer(payload: MaterialPayload, parent_group_id := "", index :
 	if container == null or (not parent_group_id.is_empty() and is_node_effectively_locked(parent_group_id)): return ""
 	var node := LayerNode.new()
 	node.kind = LayerNode.Kind.MATERIAL
-	node.material_payload = MaterialPayload.from_state(payload.capture_state())
+	node.material_payload = payload.validated_copy()
 	if not _refresh_material_node(node): return ""
 	node.id = _allocate_node_id("layer")
 	node.name = payload.name
@@ -913,7 +913,12 @@ func _refresh_material_node(node) -> bool:
 	payload.opacity = 1.0
 	payload.visible = true
 	payload.locked = false
-	node.image = material_preview.render_layer(payload, size, Rect2i(Vector2i.ZERO, size))
+	if payload._coverage_uniform == 0:
+		node.image = Image.create_empty(size.x, size.y, false, Image.FORMAT_RGBA8)
+	elif payload._coverage_uniform == 255:
+		node.image = payload.get_source().sample_region(&"albedo", size, Rect2i(Vector2i.ZERO, size), payload.uv_scale, payload.uv_offset, payload.repeat_texture)
+	else:
+		node.image = material_preview.render_layer(payload, size, Rect2i(Vector2i.ZERO, size))
 	node.eraser_source = _make_transparent_image()
 	return node.image != null
 
@@ -954,6 +959,16 @@ func render_node_thumbnail(node_id: String, preview_size: int) -> Image:
 	var content_bounds := _get_node_visible_pixel_bounds(node, true, true)
 	if not content_bounds.has_area():
 		return output
+	output = _render_node_thumbnail_bounds(node, content_bounds, preview_size)
+	if node.is_material_layer():
+		var focused := _material_thumbnail_focus_bounds(node, output, content_bounds)
+		if focused != content_bounds:
+			output = _render_node_thumbnail_bounds(node, focused, preview_size)
+	return output
+
+
+func _render_node_thumbnail_bounds(node, content_bounds: Rect2i, preview_size: int) -> Image:
+	var output := _make_transparent_layer_image(Vector2i(preview_size, preview_size))
 	var scale := minf(
 		float(preview_size) / float(content_bounds.size.x),
 		float(preview_size) / float(content_bounds.size.y)
@@ -971,17 +986,64 @@ func render_node_thumbnail(node_id: String, preview_size: int) -> Image:
 			content_bounds.size.y - 1,
 			int(float(y) * float(content_bounds.size.y) / float(destination_size.y))
 		)
+		var end_y := content_bounds.position.y + ceili(float(y + 1) * content_bounds.size.y / destination_size.y)
 		for x in range(destination_size.x):
 			var source_x := content_bounds.position.x + mini(
 				content_bounds.size.x - 1,
 				int(float(x) * float(content_bounds.size.x) / float(destination_size.x))
 			)
+			var end_x := content_bounds.position.x + ceili(float(x + 1) * content_bounds.size.x / destination_size.x)
 			output.set_pixel(
 				destination_origin.x + x,
 				destination_origin.y + y,
-				_sample_composite_color([node], Vector2i(source_x, source_y), true)
+				_sample_composite_color([node], Vector2i(source_x, source_y), true, Vector2i(end_x - source_x, end_y - source_y))
 			)
 	return output
+
+
+func _material_thumbnail_focus_bounds(node, preview: Image, content_bounds: Rect2i) -> Rect2i:
+	# Widely separated UV islands can leave almost the entire thumbnail empty.
+	# Use its strongest connected patch as an identifying swatch, while keeping
+	# dense material layers and group previews in their original layout. Work on
+	# the tiny preview, not a full-resolution flood fill of the painted texture.
+	var occupied := {}
+	for y in preview.get_height():
+		for x in preview.get_width():
+			var pixel := Vector2i(x, y)
+			if preview.get_pixelv(pixel).a > 0.0: occupied[pixel] = true
+	if occupied.is_empty() or occupied.size() > preview.get_width() * preview.get_height() / 4:
+		return content_bounds
+	var strongest := Rect2i()
+	var best_score := -1.0
+	while not occupied.is_empty():
+		var first: Vector2i = occupied.keys()[0]
+		var pending: Array[Vector2i] = [first]
+		occupied.erase(first)
+		var bounds := Rect2i(first, Vector2i.ONE)
+		var score := 0.0
+		while not pending.is_empty():
+			var pixel: Vector2i = pending.pop_back()
+			bounds = bounds.merge(Rect2i(pixel, Vector2i.ONE))
+			score += preview.get_pixelv(pixel).a
+			for offset in [Vector2i.LEFT, Vector2i.RIGHT, Vector2i.UP, Vector2i.DOWN]:
+				var neighbor: Vector2i = pixel + offset
+				if occupied.has(neighbor):
+					occupied.erase(neighbor)
+					pending.append(neighbor)
+		if score > best_score:
+			best_score = score
+			strongest = bounds
+	var scale := minf(float(preview.get_width()) / content_bounds.size.x, float(preview.get_height()) / content_bounds.size.y)
+	var destination_size := Vector2i(maxi(1, roundi(content_bounds.size.x * scale)), maxi(1, roundi(content_bounds.size.y * scale)))
+	var origin := (preview.get_size() - destination_size) / 2
+	var start := Vector2(strongest.position - origin) * Vector2(content_bounds.size) / Vector2(destination_size)
+	var end := Vector2(strongest.end - origin) * Vector2(content_bounds.size) / Vector2(destination_size)
+	var crop := Rect2i(content_bounds.position + Vector2i(start.floor()), Vector2i(end.ceil()) - Vector2i(start.floor())).intersection(content_bounds)
+	# Trim the coarse cell boundary to the actual painted texels, so even a
+	# small dab on a 4K atlas fills the preview instead of another empty crop.
+	var local_crop := Rect2i(crop.position - node.origin, crop.size)
+	var used: Rect2i = node.image.get_region(local_crop).get_used_rect()
+	return Rect2i(crop.position + used.position, used.size) if used.has_area() else content_bounds
 
 
 func composite_with_selected_layer(layer_image: Image, layer_origin = null) -> Image:
@@ -1525,7 +1587,8 @@ func _get_node_visible_pixel_bounds(
 func _sample_composite_color(
 	layer_nodes: Array,
 	document_pixel: Vector2i,
-	ignore_top_level_visibility := false
+	ignore_top_level_visibility := false,
+	sample_size := Vector2i.ONE
 ) -> Color:
 	var destination := Color.TRANSPARENT
 	for index in range(layer_nodes.size() - 1, -1, -1):
@@ -1534,7 +1597,7 @@ func _sample_composite_color(
 			continue
 		var source := Color.TRANSPARENT
 		if node.is_group():
-			source = _sample_composite_color(node.children, document_pixel, false)
+			source = _sample_composite_color(node.children, document_pixel, false, sample_size)
 			source = AlbedoTint.color(source, node.albedo_tint, node.albedo_opaque and Rect2i(Vector2i.ZERO, size).has_point(document_pixel))
 		else:
 			var local_pixel: Vector2i = document_pixel - node.origin
@@ -1546,6 +1609,22 @@ func _sample_composite_color(
 				and local_pixel.y < node.image.get_height()
 			):
 				source = node.image.get_pixelv(local_pixel)
+			if source.a == 0.0 and node.image and sample_size != Vector2i.ONE:
+				# A thumbnail pixel represents an area, not just one texel. Sparse
+				# marks on separate UV islands otherwise disappear between samples.
+				# Native alpha scans keep this bounded to the albedo image; never
+				# resample material channels or loop over full textures in GDScript.
+				var area := Rect2i(local_pixel, sample_size).intersection(Rect2i(Vector2i.ZERO, node.image.get_size()))
+				if area.has_area():
+					var patch: Image = node.image.get_region(area)
+					var used := Rect2i() if patch.is_invisible() else patch.get_used_rect()
+					if used.has_area():
+						source = patch.get_pixelv(used.position + used.size / 2)
+						if source.a == 0.0:
+							# The first occupied row always contains a visible texel,
+							# even when the center of an island's bounds is a hole.
+							var row := patch.get_region(Rect2i(used.position, Vector2i(used.size.x, 1)))
+							source = row.get_pixelv(row.get_used_rect().position)
 		source.a *= node.opacity
 		destination = destination.blend(source)
 	return destination

@@ -22,6 +22,7 @@ func _run() -> void:
 	await library_and_editor()
 	await search_workflow()
 	await preview_budget()
+	await preview_preferences_and_reuse()
 	await dock_workflow()
 	print("Material UI: %d assertions, %d failures" % [assertions, failures])
 	quit(0 if failures == 0 else 1)
@@ -33,6 +34,39 @@ func library_and_editor() -> void:
 	var settings := Settings.new()
 	settings.values["material_directory"] = folder
 	panel.configure(settings)
+	for view in [panel, panel.editor]:
+		check(view.scale_link.button_pressed and not view.offset_link.button_pressed, "scale starts linked and offset starts independent")
+		view.scale_link.button_pressed = false
+		view.scale_x.value = 2
+		view.scale_y.value = 4
+		view.scale_link.button_pressed = true
+		check(view.scale_x.value == 2 and view.scale_y.value == 4, "linking does not change mapping")
+		view.scale_x.value = 3
+		check(view.scale_y.value == 6, "linked scale preserves nonuniform proportions")
+		view.scale_y.value = 2
+		check(view.scale_x.value == 1, "linked scale works from Y")
+		view.scale_link.button_pressed = false
+		view.scale_x.value = 0
+		view.scale_y.value = 0
+		view.scale_link.button_pressed = true
+		view.scale_x.value = 1
+		check(view.scale_y.value == 1, "zero scale can recover while linked")
+		view.offset_x.value = -1
+		view.offset_y.value = 2
+		view.offset_link.button_pressed = true
+		view.offset_y.value = 3
+		check(view.offset_x.value == 0, "linked offsets use matching deltas across zero")
+		view.offset_link.button_pressed = false
+		view.offset_x.value = -2
+		check(view.offset_y.value == 3, "unlinked offsets remain independent")
+	panel._load_placement(Vector2(2, 3), Vector2.ZERO, true)
+	panel.scale_x.value = 4
+	check(panel.scale_y.value == 6, "loading another mapping refreshes linked proportions")
+	panel.scale_link.button_pressed = false
+	panel._load_placement(Vector2.ONE, Vector2.ZERO, true)
+	panel.editor.reset_session()
+	check(panel.editor.scale_link.button_pressed and not panel.editor.offset_link.button_pressed, "new import restores linked scale and independent offset")
+	check(panel.editor.texture_size.link.custom_minimum_size == Vector2(20, 20) and panel.editor.texture_size.link.get_theme_constant("icon_max_width") == 16, "texture size uses compact link control")
 	check(panel.folder == folder, "library folder comes from settings")
 	panel._menu_action(12)
 	check(settings.values.material_tile_size == 2, "tile size persists")
@@ -140,12 +174,65 @@ func preview_budget() -> void:
 	check(panel.grid.generation > generation and not panel.grid.cache.has(0), "changed resources invalidate thumbnails and old pending results")
 	panel.scroll.scroll_vertical = 3000
 	panel.grid._refresh()
-	for index in panel.grid.cache: check(index in panel.grid.wanted, "offscreen thumbnails released")
+	check(not panel.grid.cache.is_empty(), "recent offscreen thumbnails remain cached")
+	for row in range(0, 70, 7):
+		panel.scroll.scroll_vertical = row * 112
+		panel.grid._refresh()
+		for request in range(100):
+			if previews.requests.is_empty(): break
+			previews.finish(icon)
+	check(panel.grid._thumbnails.size() == Grid.MAX_CACHED, "scrolling fills but never exceeds the shared LRU budget")
 	panel.hide()
-	check(panel.grid.cache.is_empty() and panel.grid.wanted.is_empty(), "hiding the panel releases thumbnails and stops new requests")
+	check(not panel.grid.cache.is_empty() and panel.grid.wanted.is_empty(), "hiding the panel retains thumbnails and stops new requests")
 	panel.queue_free()
 	await process_frame
 	while not previews.requests.is_empty(): previews.finish(icon)
+
+func preview_preferences_and_reuse() -> void:
+	var panel := MaterialPanel.new()
+	var previews := Previews.new()
+	var settings := Settings.new()
+	panel.configure(settings, previews)
+	panel.size = Vector2(470, 580)
+	root.add_child(panel)
+	await process_frame
+	await process_frame
+	var icon := ImageTexture.create_from_image(solid(Vector2i(16, 16), Color.WHITE))
+	for request in 20:
+		if previews.requests.is_empty(): break
+		previews.finish(icon)
+	check(panel.grid.cache.has(0), "initial material thumbnail is cached")
+	var saved: Texture2D = panel.grid.cache.get(0)
+	panel.settings_button.button_pressed = true
+	panel.settings_button.button_pressed = false
+	check(panel.grid.cache.get(0) == saved and previews.requests.is_empty(), "quick settings round trip reuses thumbnails without new requests")
+	panel._menu_action(21)
+	check(settings.values.material_preview_shape == 1 and panel.selected_preview.preview_shape == 1 and panel.editor.preview.preview_shape == 1, "menu shape persists and updates all preview surfaces")
+	for request in 20:
+		if previews.requests.is_empty(): break
+		previews.finish(icon)
+	panel._menu_action(20)
+	check(panel.grid.cache.get(0) == saved and previews.requests.is_empty(), "returning to a cached shape reuses its thumbnail")
+	panel.editor.preview.set_preview_options(3, 3, true)
+	check(panel.grid.preview_shape == 3 and panel.selected_preview.preview_shape == 3 and settings.values.material_preview_lights == 3, "import preview controls synchronize with menu and quick settings")
+	panel._menu_action(30)
+	check(panel.grid.preview_lights == 2 and not panel.selected_preview._lights[0].visible and panel.selected_preview._lights[1].visible, "key and fill lights are independently toggleable")
+	check(panel.menu.get_popup().is_item_checked(panel.menu.get_popup().get_item_index(23)), "menu marks selected preview object")
+	var material := StandardMaterial3D.new()
+	panel.selected_preview.show_material(material)
+	panel.selected_preview.set_preview_options(2, 0, true)
+	check(panel.selected_preview.sphere.mesh is PlaneMesh and panel.selected_preview.pending == material, "changing preview geometry preserves the authored material")
+	panel.hide()
+	while not previews.requests.is_empty(): previews.finish(icon)
+	check(not panel.grid._thumbnails.is_empty(), "in-flight thumbnails are retained even when completed while hidden")
+	check(0 in panel.grid.preview_indices(), "hidden cached variants remain eligible for dependency invalidation")
+	panel.grid.entries[0]["path"] = "res://mock_material.tres"
+	panel.grid.invalidate_preview("res://mock_material.tres")
+	for key: String in panel.grid._thumbnails:
+		check(int(key.get_slice(":", 3)) != 0, "resource edits invalidate every cached shape and lighting variant")
+	panel.configure(settings, previews)
+	check(panel.grid.preview_shape == 2 and panel.grid.preview_lights == 0, "saved shape and light preferences restore together")
+	panel.free()
 
 func dock_workflow() -> void:
 	var dock = load("res://addons/GDDraw/gddraw_dock.gd").new()

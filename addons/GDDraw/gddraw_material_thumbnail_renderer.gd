@@ -57,9 +57,10 @@ func _render_material(material: Resource) -> void:
 	if not material is StandardMaterial3D or DisplayServer.get_name() == "headless":
 		_complete(null)
 		return
+	_sphere.set_preview_options(_current.data.get("shape", 0), _current.data.get("lights", 1))
 	_sphere.show_material(material)
 	var settings := Sphere.Displacement.settings(material)
-	_sphere.set_displacement(displacement_enabled, settings.get("amount", 0.2), settings.get("midlevel", 1.0))
+	_sphere.set_displacement(_current.data.get("displacement", displacement_enabled), settings.get("amount", 0.2), settings.get("midlevel", 1.0))
 	# Allow sky lighting and the new material to settle before taking an owned image.
 	_frames = 3
 	_sphere.viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS

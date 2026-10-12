@@ -692,6 +692,11 @@ const MaterialPaintWarmup := preload("res://addons/GDDraw/gddraw_material_paint_
 var _material_paint_warmup: MaterialPaintWarmup
 var _material_fill_task: AcceptDialog
 var _material_fill_key := ""
+var _material_refinement: Node
+var _material_surface_preload: Node
+var _material_preload_session := ""
+var _material_performance_preview := false
+var _material_save_waiting := false
 var _material_3d_channels := {}
 var _gradient_panel: VBoxContainer
 var _panel_host: PanelContainer
@@ -717,6 +722,7 @@ var _layer_node_clipboard: Dictionary = {}
 var _layers_lock_hover_context: Dictionary = {}
 var _document_properties_dialog: AcceptDialog
 var _layer_thumbnail_cache: Dictionary = {}
+var _layer_ui_icon_cache := {}
 var _layer_thumbnail_revisions: Dictionary = {}
 var _layers_delete_dialog: ConfirmationDialog
 var _pending_layer_delete_context: Dictionary = {}
@@ -1188,7 +1194,7 @@ var _pending_layered_3d_scene_open_elapsed := 0.0
 var _pending_layered_3d_waiting_for_scene := false
 var _active_target_refresh_elapsed := 0.0
 var _active_target_transform_refresh_elapsed := 0.0
-var _editor_selection: EditorSelection
+var _editor_selection: Object # EditorSelection in the editor; injectable selection adapter in tests.
 var _syncing_editor_selection_from_target := false
 var _active_3d_binding_key := ""
 var _ui_built := false
@@ -1306,8 +1312,12 @@ func _notification(what: int) -> void:
 
 
 func _process(delta: float) -> void:
+	if _material_panel and _material_panel.performance_preview != _material_performance_preview:
+		_apply_material_preview_quality()
 	_validate_3d_gesture_sources()
+	_advance_material_surface_preloads()
 	_advance_material_paint_preparation()
+	_advance_material_standby_preparation()
 	_advance_3d_layer_import()
 	_advance_3d_context_indexing()
 	_refresh_icon_button_states()
@@ -1592,7 +1602,8 @@ func _restore_layer_session(state: Dictionary) -> bool:
 	if restored and _canvas:
 		_canvas.set_display_compositor(
 			Callable(self, "_compose_active_layer_for_canvas"),
-			Callable(self, "_compose_active_layer_region_for_canvas")
+			Callable(self, "_compose_active_layer_region_for_canvas"),
+			false # The canvas still holds the departing target's workspace.
 		)
 	_syncing_layer_session = false
 	if restored:
@@ -1608,20 +1619,41 @@ func _refresh_restored_3d_target_previews(previous_targets: Dictionary) -> void:
 	# targets too: a multi-target undo may leave the active target ID unchanged.
 	if not _texture_3d_layer_coordinator:
 		return
+	# The history selection has already changed, but preview promotion happens
+	# later. The departing active mesh can now be an inactive restored target.
+	var previews := _paint_3d_context_meshes.duplicate()
+	if _paint_3d_mesh: previews.append(_paint_3d_mesh)
 	for target in _layer_session.paint_targets:
 		if previous_targets.get(target.target_id) == target:
 			continue
 		_paint_3d_target_display_cache.erase(target.target_id)
-		if target.target_id == _layer_session.active_target_id:
+		var channels: Dictionary = _material_3d_channels.get(target.target_id, {})
+		var defer_details: bool = (
+			target.binding.get("material_surface", false)
+			and _material_panel and (_material_performance_preview or _material_panel.responsive_preview) and _material_refinement
+			and (_material_performance_preview or target.size.x * target.size.y >= 1024 * 1024)
+			and channels.has(&"albedo") and (_material_performance_preview or channels.get("albedo_only", false) or MaterialPayload.Source.CHANNELS.all(func(channel): return channels.has(channel)))
+		)
+		if target.target_id == _layer_session.active_target_id and not defer_details:
 			continue
 		var output: Image = target.composite()
 		_paint_3d_target_display_cache[target.target_id] = output
 		var updated := {}
-		for preview in _paint_3d_context_meshes:
+		if defer_details:
+			# History restores artwork synchronously, but rebuilding five detail
+			# maps must not block input. Albedo is exact immediately; revision-keyed
+			# workers publish the other channels only while this state is current.
+			channels.albedo.image = output
+			channels.albedo.texture.set_image(output)
+			updated[channels.albedo.texture] = true
+			channels["deferred"] = true
+			channels["deferred_rect"] = Rect2i(Vector2i.ZERO, target.size)
+			_promote_deferred_material_preview(target)
+		for preview in previews:
 			if str(preview.get_meta("gddraw_target_id", "")) != target.target_id:
 				continue
 			var preview_id := str(preview.get_meta("gddraw_preview_id", ""))
-			var material: StandardMaterial3D = _paint_3d_context_material_by_target.get(preview_id)
+			var material: StandardMaterial3D = _paint_3d_material if preview == _paint_3d_mesh else _paint_3d_context_material_by_target.get(preview_id)
 			if material and material.albedo_texture is ImageTexture and not updated.has(material.albedo_texture):
 				material.albedo_texture.set_image(output)
 				updated[material.albedo_texture] = true
@@ -1704,6 +1736,16 @@ func _sync_canvas_to_active_layer(
 	var target = _layer_session.get_active_target()
 	if not target:
 		return false
+	# History changes target selection without routing a pointer hit. Reuse the
+	# restored object's prepared preview before rebinding its canvas texture.
+	var promoted_history_preview := false
+	if coordinated_target_changed and not fast_3d_target_switch:
+		var binding: Dictionary = _texture_3d_layer_coordinator.get_binding(_active_3d_binding_key)
+		if str(binding.get("target_id", "")) != target.target_id:
+			binding = _texture_3d_layer_coordinator.get_primary_binding_for_target(target.target_id)
+		var binding_key := str(binding.get("binding_key", ""))
+		promoted_history_preview = _promote_cached_3d_preview(target.target_id, binding_key)
+		if promoted_history_preview: _active_3d_binding_key = binding_key
 	var layer_image: Image = (
 		target.get_selected_layer_image_reference()
 		if target.has_method("get_selected_layer_image_reference")
@@ -1713,6 +1755,12 @@ func _sync_canvas_to_active_layer(
 		return false
 	var prepared_display: Image
 	var prepared_texture: ImageTexture
+	if _material_channel == &"albedo" and _paint_3d_mesh and str(_paint_3d_mesh.get_meta("gddraw_target_id", "")) == target.target_id:
+		prepared_texture = _paint_3d_material.albedo_texture as ImageTexture if _paint_3d_material else null
+		var channels: Dictionary = _material_3d_channels.get(target.target_id, {})
+		if target.binding.get("material_surface", false) and channels.get("key", "") == _material_surface_key(target) and not channels.get("live", false) and channels.has(&"albedo") and target.get_selected_layer_origin() == Vector2i.ZERO:
+			prepared_display = channels.albedo.image
+			prepared_texture = channels.albedo.texture
 	if fast_3d_target_switch and _material_channel == &"albedo":
 		var cached_display: Variant = _paint_3d_target_display_cache.get(target.target_id)
 		if cached_display is Image and not cached_display.is_empty():
@@ -1767,10 +1815,11 @@ func _sync_canvas_to_active_layer(
 	)
 	if has_active_3d_session and refresh_composite_consumers:
 		var output_image: Image = _get_canvas_output_image()
-		if coordinated_target_changed:
+		if coordinated_target_changed and not promoted_history_preview:
 			_sync_3d_paint_view(true, output_image)
 		else:
 			_sync_3d_paint_texture(output_image)
+		if promoted_history_preview: _refresh_promoted_3d_preview_accessories()
 		_update_3d_session_status(output_image)
 	elif not has_active_3d_session:
 		_update_3d_session_status()
@@ -3433,7 +3482,24 @@ func _build_layers_panel(parent: Container) -> void:
 	_material_paint_warmup = MaterialPaintWarmup.new()
 	add_child(_material_paint_warmup)
 	_material_paint_warmup.changed.connect(_sync_material_loading_feedback)
+	_material_refinement = preload("res://addons/GDDraw/gddraw_material_refinement.gd").new()
+	_material_refinement.accepts = _accept_material_refinement
+	_material_refinement.can_publish = _can_publish_material_refinement
+	add_child(_material_refinement)
+	_material_refinement.completed.connect(_complete_material_refinement)
+	_material_refinement.failed.connect(_fail_material_refinement)
+	_material_refinement.changed.connect(_sync_material_loading_feedback)
+	_material_surface_preload = preload("res://addons/GDDraw/gddraw_material_surface_preload.gd").new()
+	add_child(_material_surface_preload)
+	_material_surface_preload.changed.connect(_sync_material_loading_feedback)
+	_material_panel.responsive_preview_changed.connect(_finish_material_gesture)
+	_material_panel.painting_quality_changed.connect(_apply_material_preview_quality)
+	_material_performance_preview = _material_panel.performance_preview
+	_set_material_preparation_quality()
 	_material_panel.material_chosen.connect(_advance_material_paint_preparation)
+	_material_panel.selection.can_publish_details = _can_publish_material_details
+	_material_panel.selection.can_read_details = _can_publish_material_refinement
+	_material_panel.material_details_resolved.connect(_on_material_details_resolved)
 	_material_panel.replace_requested.connect(_replace_selected_material)
 	_material_panel.export_requested.connect(_show_material_export_review)
 	_material_panel.placement_requested.connect(_apply_selected_material_placement)
@@ -3441,7 +3507,7 @@ func _build_layers_panel(parent: Container) -> void:
 	_material_panel.reveal_requested.connect(_reveal_material_asset)
 	_material_panel.prepare_edges_requested.connect(_prepare_displacement_edges)
 	_material_panel.material_asset_updated.connect(_material_asset_updated)
-	var material_button := _make_icon_button("material_0.svg", "Materials", true, "material_1.svg")
+	var material_button := _make_icon_button("box_0.svg", "Materials", true, "box_1.svg")
 	_panel_host.register_panel("materials", "Materials", material_button.icon, _material_panel, Vector2(240, 200), material_button)
 	_gradient_panel = GradientPanel.new()
 	_configure_icon_button(_gradient_panel.add_button, "plus_0.svg", "Add gradient stop")
@@ -3556,16 +3622,30 @@ func _update_layers_filter_icons(force_replace := false) -> bool:
 	return ready
 
 
+func _clear_layer_ui_icon_cache() -> void:
+	_layer_ui_icon_cache.clear()
+
+
 func _scale_layer_ui_icon(texture: Texture2D, maximum_size: int) -> Texture2D:
 	if not texture or maximum_size <= 0:
 		return texture
 	if texture.get_width() <= maximum_size and texture.get_height() <= maximum_size:
 		return texture
+	var key := "%d:%d" % [texture.get_instance_id(), maximum_size]
+	if _layer_ui_icon_cache.has(key): return _layer_ui_icon_cache[key].icon
 	var image := texture.get_image()
 	if not image or image.is_empty():
 		return texture
 	image.resize(maximum_size, maximum_size, Image.INTERPOLATE_LANCZOS)
-	return ImageTexture.create_from_image(image)
+	var scaled := ImageTexture.create_from_image(image)
+	# Retain the tiny CPU image too: thumbnail markers must not fence pending
+	# painting uploads with a GPU readback every time the layer tree refreshes.
+	scaled.set_meta("gddraw_icon_image", image)
+	if _layer_ui_icon_cache.size() >= 128: _layer_ui_icon_cache.clear()
+	_layer_ui_icon_cache[key] = {"source": texture, "icon": scaled}
+	if not texture.changed.is_connected(_clear_layer_ui_icon_cache):
+		texture.changed.connect(_clear_layer_ui_icon_cache)
+	return scaled
 
 
 func _get_layers_filter_text() -> String:
@@ -3874,8 +3954,8 @@ func _get_layer_thumbnail_texture(target, node) -> Texture2D:
 	var decorated := Image.create_empty(LAYER_THUMBNAIL_SIZE + 12, LAYER_THUMBNAIL_SIZE, false, Image.FORMAT_RGBA8)
 	decorated.blit_rect(thumbnail, Rect2i(Vector2i.ZERO, thumbnail.get_size()), Vector2i(12, 0))
 	var type_icon := _get_layer_tree_icon("type_0.svg" if node.is_text_layer() else ("gradient_0.svg" if node.is_gradient_layer() else ("folder_1.svg" if node.is_group() else "pencil_0.svg")), 10)
-	if node.is_material_layer(): type_icon = _get_godot_layer_icon("StandardMaterial3D.svg", 10)
-	var marker: Image = type_icon.get_image() if type_icon else null
+	if node.is_material_layer(): type_icon = _get_layer_tree_icon("box_0.svg", 10)
+	var marker: Image = type_icon.get_meta("gddraw_icon_image") if type_icon and type_icon.has_meta("gddraw_icon_image") else (type_icon.get_image() if type_icon else null)
 	if marker:
 		if marker.is_compressed(): marker.decompress()
 		marker.convert(Image.FORMAT_RGBA8)
@@ -3965,12 +4045,7 @@ func _get_layer_tree_icon(icon_name: String, maximum_size := 0) -> Texture2D:
 	var loaded := _load_icon_for_state(icon_name, -1, false)
 	var texture := loaded.get("texture") as Texture2D
 	if texture:
-		if maximum_size > 0 and (texture.get_width() > maximum_size or texture.get_height() > maximum_size):
-			var image := texture.get_image()
-			if image and not image.is_empty():
-				image.resize(maximum_size, maximum_size, Image.INTERPOLATE_LANCZOS)
-				return ImageTexture.create_from_image(image)
-		return texture
+		return _scale_layer_ui_icon(texture, maximum_size)
 	var fallback := Image.create_empty(1, 1, false, Image.FORMAT_RGBA8)
 	fallback.fill(Color.TRANSPARENT)
 	return ImageTexture.create_from_image(fallback)
@@ -5608,6 +5683,36 @@ func _refresh_layer_composite() -> void:
 		Callable(self, "_compose_active_layer_for_canvas"),
 		Callable(self, "_compose_active_layer_region_for_canvas")
 	)
+	_finish_layer_composite_refresh()
+
+
+func _refresh_reordered_layer_composite(target) -> void:
+	var channels: Dictionary = _material_3d_channels.get(target.target_id, {})
+	if (
+		not _canvas or target != _layer_session.get_active_target()
+		or _layer_session.session_kind != "3d" or not target.binding.get("material_surface", false)
+		or not _material_panel or (not _material_performance_preview and not _material_panel.responsive_preview) or not _material_refinement
+		or _material_channel != &"albedo" or (not _material_performance_preview and target.size.x * target.size.y < 1024 * 1024)
+		or _canvas.get_workspace_origin() != Vector2i.ZERO or _canvas._image.get_size() != target.size
+		or not channels.has(&"albedo") or (not _material_performance_preview and not channels.get("albedo_only", false) and not MaterialPayload.Source.CHANNELS.all(func(channel): return channels.has(channel)))
+	):
+		_refresh_layer_composite()
+		return
+	# Order changes affect every channel, but only albedo must be ready before
+	# returning to input. The canvas already owns this exact image and GPU upload.
+	_canvas.set_display_compositor(
+		Callable(self, "_compose_active_layer_for_canvas"),
+		Callable(self, "_compose_active_layer_region_for_canvas")
+	)
+	channels[&"albedo"] = {"image": _canvas.get_display_image_reference(), "texture": _canvas.get_display_texture_reference()}
+	channels["deferred"] = true
+	channels["deferred_rect"] = Rect2i(Vector2i.ZERO, target.size)
+	_promote_deferred_material_preview(target)
+	_finish_layer_composite_refresh(channels.albedo.image)
+	_sync_material_loading_feedback()
+
+
+func _finish_layer_composite_refresh(output: Image = null) -> void:
 	var target = _layer_session.get_active_target()
 	if target:
 		var node = target.get_selected_layer()
@@ -5616,7 +5721,7 @@ func _refresh_layer_composite() -> void:
 		_canvas.gradient_editing_enabled = node != null and node.is_editable_layer() and not target.is_node_effectively_locked(target.selected_layer_id)
 		_canvas.editing_enabled = not target.is_node_effectively_locked(target.selected_layer_id) and not (node and node.is_editable_layer())
 	_sync_3d_paint_texture()
-	_update_3d_session_status(_get_canvas_output_image())
+	_update_3d_session_status(output if output else _get_canvas_output_image())
 	_refresh_canvas_visible_pixels_state()
 
 
@@ -5779,7 +5884,7 @@ func _move_layer_context_relative(context: Dictionary, offset: int) -> void:
 		_refresh_layers_controls()
 		return
 	_push_layer_session_state_undo(previous_state)
-	_refresh_layer_composite()
+	_refresh_reordered_layer_composite(target)
 	_refresh_layers_tree(context)
 
 
@@ -5794,7 +5899,7 @@ func _move_layer_context_with_method(context: Dictionary, method_name: String, s
 		_refresh_layers_controls()
 		return
 	_push_layer_session_state_undo(previous_state)
-	_refresh_layer_composite()
+	_refresh_reordered_layer_composite(target)
 	_refresh_layers_tree(context)
 	_set_status(success_message)
 
@@ -5930,7 +6035,7 @@ func _drop_layer_tree_data(at_position: Vector2, data: Variant) -> void:
 		if target.move_nodes(source.node_ids, str(destination.parent_group_id), int(destination.index)):
 			_push_layer_session_state_undo(before)
 			_set_layer_multi_selection(target, target.selection_roots(source.node_ids))
-			_refresh_layer_composite()
+			_refresh_reordered_layer_composite(target)
 			_refresh_layers_tree()
 			_set_status("Moved the selected layer items.")
 		return
@@ -5952,7 +6057,7 @@ func _drop_layer_tree_data(at_position: Vector2, data: Variant) -> void:
 		_set_status("That layer drop was rejected; the hierarchy is unchanged.")
 		return
 	_push_layer_session_state_undo(previous_state)
-	_refresh_layer_composite()
+	_refresh_reordered_layer_composite(target)
 	_refresh_layers_tree(source)
 	_set_status("Moved the layer item.")
 
@@ -6640,10 +6745,10 @@ func _build_canvas_view_controls() -> void:
 	_preview_transform_controls_row.add_child(_preview_scene_orientation_button)
 
 	_preview_3d_displacement_button = _make_icon_button(
-		"displacement_0.svg",
+		"mountain_0.svg",
 		"Show displacement on the painted objects (uses their existing mesh detail). Display only: 3D brush picking still follows the original surface; use 2D painting for precise placement.",
 		true,
-		"displacement_1.svg"
+		"mountain_1.svg"
 	)
 	_preview_3d_displacement_button.name = "Show 3D Displacement"
 	_preview_3d_displacement_button.set_pressed_no_signal(_preview_3d_displacement)
@@ -7855,6 +7960,7 @@ func _icon_resource_exists(path: String) -> bool:
 
 
 func _load_icon_texture(path: String, replace_cache: bool) -> Texture2D:
+	if replace_cache: _clear_layer_ui_icon_cache()
 	if not _icon_resource_exists(path):
 		return null
 	var cache_mode := ResourceLoader.CACHE_MODE_REPLACE if replace_cache else ResourceLoader.CACHE_MODE_REUSE
@@ -12199,9 +12305,13 @@ func _set_material_mode(enabled: bool, open_panel := true) -> void:
 
 func _sync_material_loading_feedback() -> void:
 	if _canvas:
-		_canvas.set_material_source_loading(_material_mode and _material_panel != null and (_material_panel.selection_loading or (_material_paint_warmup != null and _material_paint_warmup.busy())))
+		_canvas.set_material_source_loading(_material_mode and _material_panel != null and (_material_panel.selection_loading or _active_material_surface_preloading() or (_material_paint_warmup != null and _material_paint_warmup.busy())))
 	if _material_panel and not _material_panel.selection_loading and _material_paint_warmup:
-		_material_panel.set_paint_preparation_message(_material_paint_warmup.error if not _material_paint_warmup.error.is_empty() else (_material_paint_warmup.message if _material_paint_warmup.busy() else ""))
+		var message: String = _material_paint_warmup.error if not _material_paint_warmup.error.is_empty() else (_material_paint_warmup.message if _material_paint_warmup.busy() else "")
+		if message.is_empty() and _material_refinement and _material_refinement.busy(): message = "Refining material preview…"
+		if message.is_empty() and _material_surface_preload and _material_surface_preload.busy():
+			message = "Preparing next object…" if _material_surface_preload.standby.busy() else "Preparing surfaces: %d/%d" % [_material_surface_preload.processed, _material_surface_preload.total]
+		_material_panel.set_paint_preparation_message(message)
 	if _paint_3d_view and _paint_3d_view.is_visible_in_tree():
 		var pointer := _paint_3d_view.get_local_mouse_position()
 		if Rect2(Vector2.ZERO, _paint_3d_view.size).has_point(pointer):
@@ -12210,12 +12320,94 @@ func _sync_material_loading_feedback() -> void:
 			_paint_3d_pending_motion = true
 
 
+func _advance_material_surface_preloads() -> void:
+	if not _material_surface_preload: return
+	var session := ""
+	if _layer_session and _layer_session.session_kind == "3d" and _texture_3d_layer_coordinator:
+		session = "%s:%s" % [_layer_session.get_instance_id(), _texture_3d_layer_coordinator.get_instance_id()]
+	_material_surface_preload.paused = not _can_publish_material_refinement()
+	if _material_paint_warmup: _material_paint_warmup.set_process(not _material_surface_preload.paused)
+	if session == _material_preload_session: return
+	_material_preload_session = session
+	_material_surface_preload.reset()
+	if _material_refinement: _material_refinement.clear()
+	if session.is_empty(): return
+	var targets: Array = _layer_session.paint_targets.duplicate()
+	var active = _layer_session.get_active_target()
+	if active:
+		targets.erase(active)
+		targets.push_front(active)
+	for target in targets:
+		if target.binding.get("material_surface", false) or target.size.x * target.size.y < 1024 * 1024: continue
+		var id: String = target.target_id
+		var key := _material_surface_preparation_key(target)
+		_material_surface_preload.enqueue(key, func(): return _build_material_surface_preload(id, key))
+
+
+func _active_material_surface_preloading() -> bool:
+	if not _material_surface_preload or not _layer_session: return false
+	var target = _layer_session.get_active_target()
+	if not target: return false
+	var key := _material_surface_preparation_key(target)
+	return _material_surface_preload.waiting(key) or (_material_surface_preload.standby.surface_key == key and _material_surface_preload.standby.busy())
+
+
+func _advance_material_standby_preparation() -> void:
+	if not _material_surface_preload or not _layer_session or _layer_session.session_kind != "3d" or not _can_publish_material_refinement(): return
+	if not _material_panel or _material_panel.chosen.is_empty() or _canvas.active_tool != GDDrawCanvasControl.ToolMode.BRUSH: return
+	var standby = _material_surface_preload.standby
+	var active = _layer_session.get_active_target()
+	if active and standby.surface_key == _material_surface_preparation_key(active): return
+	# Keep one valid prepared object, instead of thrashing between all candidates.
+	var candidates: Array = _layer_session.paint_targets.duplicate()
+	for target in candidates:
+		if standby.surface_key == _material_surface_preparation_key(target):
+			candidates.erase(target)
+			candidates.push_front(target)
+			break
+	for target in candidates:
+		if target == active or target.binding.get("material_surface", false): continue
+		var pixels: int = target.size.x * target.size.y
+		if pixels < 1024 * 1024 or pixels > _material_surface_preload.standby_pixel_limit: continue
+		var key := _material_surface_preparation_key(target)
+		if standby.surface_key != key and not _material_surface_preload.cache.has(key) and not _material_surface_preload.waiting(key): continue
+		_material_surface_preload.request_standby(key, _material_paint_preparation_key(target), _material_panel.chosen, _material_panel.placement(), false)
+		return
+	if not standby.surface_key.is_empty(): standby.cancel()
+
+
+func _build_material_surface_preload(target_id: String, key: String) -> Dictionary:
+	var target = _layer_session.get_target(target_id) if _layer_session else null
+	if not target or _material_surface_preparation_key(target) != key: return {}
+	if _layer_session.session_kind != "3d" or target.binding.get("material_surface", false):
+		return {"target": MaterialPaintWarmup.Prepare.snapshot(target), "materials": []}
+	if not _texture_3d_layer_coordinator: return {}
+	var materials := []
+	var captured := {}
+	for member in _texture_3d_layer_coordinator.target_members.get(target_id, []):
+		var session = member.session
+		var material = Material3DSupport.paint_material(session)
+		var validation := Material3DSupport.Library.validate_settings(material)
+		if not validation.ok: return {"error": "Material painting: " + str(validation.message)}
+		if session.uv_vertices.is_empty() or is_zero_approx(validation.scale.x) or is_zero_approx(validation.scale.y): return {"error": "Material painting requires usable UV1 coordinates."}
+		for uv in session.uv_vertices:
+			var mapped: Vector2 = uv * validation.scale + validation.offset
+			if not mapped.is_finite() or absf(mapped.x) > 16384 or absf(mapped.y) > 16384: return {"error": "Material painting requires finite transformed UV1 coordinates within ±16384."}
+			if not validation.repeat and (mapped.x < -0.00001 or mapped.y < -0.00001 or mapped.x > 1.00001 or mapped.y > 1.00001): return {"error": "UV1 extends outside 0–1. Enable texture repeat on the scene material to paint tiled UVs."}
+		var capture_key := Material3DSupport.sharing_key(material) + ":" + (str(material.albedo_texture.get_instance_id()) if material.albedo_texture else "none")
+		if not captured.has(capture_key):
+			captured[capture_key] = true
+			materials.append(material.duplicate())
+	if materials.is_empty(): return {}
+	return {"target": MaterialPaintWarmup.Prepare.snapshot(target), "materials": materials}
+
+
 func _material_surface_preparation_key(target) -> String:
-	var parts := PackedStringArray([_material_surface_key(target), target.selected_layer_id])
+	var parts := PackedStringArray([_material_surface_key(target), target.selected_layer_id, "albedo" if _material_performance_preview else "quality"])
 	if _layer_session.session_kind == "3d" and not target.binding.get("material_surface", false) and _texture_3d_layer_coordinator:
 		for member in _texture_3d_layer_coordinator.target_members.get(target.target_id, []):
 			var material = Material3DSupport.Library.Displacement.standard(member.session.material)
-			parts.append(Material3DSupport.sharing_key(material))
+			parts.append(Material3DSupport.frame_sharing_key(material))
 			parts.append(str(material.albedo_texture.get_instance_id()) if material and material.albedo_texture else "none")
 	return "|".join(parts)
 
@@ -12230,7 +12422,7 @@ func _needs_material_paint_preparation(target) -> bool:
 	var node = target.get_selected_layer()
 	if not node or not node.is_material_layer(): return true
 	var placement: Dictionary = _material_panel.placement()
-	if node.material_payload.get_source() != _material_panel.chosen.source or node.material_payload.uv_scale != placement.scale or node.material_payload.uv_offset != placement.offset or node.material_payload.repeat_texture != placement.repeat: return true
+	if node.material_payload.get_source() != _material_panel.chosen.source.resolved_source() or node.material_payload.uv_scale != placement.scale or node.material_payload.uv_offset != placement.offset or node.material_payload.repeat_texture != placement.repeat: return true
 	return _material_workspace_cache.get("target_id", "") != target.target_id or _material_workspace_cache.get("node_id", "") != node.id or _material_workspace_cache.get("fingerprint", "") != node.material_payload.get_fingerprint()
 
 
@@ -12238,54 +12430,94 @@ func _advance_material_paint_preparation() -> void:
 	if not _material_paint_warmup or not _canvas or not _material_panel or not _layer_session: return
 	if _material_3d_active or not _material_gesture_node.is_empty() or _canvas._is_drawing: return
 	var target = _layer_session.get_active_target()
-	if not _material_mode or (_material_panel.chosen.is_empty() and not _material_panel.selection_loading) or not target or _canvas.active_tool not in [GDDrawCanvasControl.ToolMode.BRUSH, GDDrawCanvasControl.ToolMode.ERASER, GDDrawCanvasControl.ToolMode.FILL] or not _needs_material_paint_preparation(target):
+	var surface_key := _material_surface_preparation_key(target) if target else ""
+	# Complete the initial active-object preload even in Color mode. After a
+	# color edit invalidates it, ordinary color strokes do not restart warmups.
+	var initial_preload: bool = target != null and _material_surface_preload != null and target.size.x * target.size.y >= 1024 * 1024 and target.size.x * target.size.y <= _material_surface_preload.standby_pixel_limit and not target.binding.get("material_surface", false) and (_material_surface_preload.waiting(surface_key) or _material_surface_preload.cache.has(surface_key) or _material_paint_warmup.surface_key == surface_key or _material_surface_preload.standby.surface_key == surface_key)
+	if (not _material_mode and not initial_preload) or (_material_panel.chosen.is_empty() and not _material_panel.selection_loading) or not target or _canvas.active_tool not in [GDDrawCanvasControl.ToolMode.BRUSH, GDDrawCanvasControl.ToolMode.ERASER, GDDrawCanvasControl.ToolMode.FILL] or not _needs_material_paint_preparation(target):
 		if not _material_paint_warmup.surface_key.is_empty():
 			_material_paint_warmup.cancel()
 			_sync_material_loading_feedback()
 		return
-	var surface_key := _material_surface_preparation_key(target)
+	if _material_surface_preload and _material_surface_preload.standby.surface_key == surface_key:
+		if not _material_paint_warmup.surface_key.is_empty(): _material_paint_warmup.cancel()
+		if not _material_panel.chosen.is_empty():
+			_material_surface_preload.standby.request_choice(_material_paint_preparation_key(target), _material_panel.chosen, _material_panel.placement(), _canvas.active_tool == GDDrawCanvasControl.ToolMode.ERASER)
+		return
+	if surface_key != _material_paint_warmup.surface_key and _material_surface_preload:
+		var preloaded: Dictionary = _material_surface_preload.take(surface_key)
+		if not preloaded.is_empty():
+			_material_paint_warmup.request_cached_surface(surface_key, preloaded)
+		elif _material_surface_preload.waiting(surface_key):
+			_material_surface_preload.prioritize(surface_key)
+			if not _material_paint_warmup.surface_key.is_empty(): _material_paint_warmup.cancel()
+			_sync_material_loading_feedback()
+			return
 	if surface_key != _material_paint_warmup.surface_key:
-		var materials := []
-		var captured := {}
-		if _layer_session.session_kind == "3d" and not target.binding.get("material_surface", false):
-			if not _texture_3d_layer_coordinator: return
-			for member in _texture_3d_layer_coordinator.target_members.get(target.target_id, []):
-				var session = member.session
-				var material = Material3DSupport.Library.Displacement.standard(session.material)
-				var validation := Material3DSupport.Library.validate_settings(material)
-				if not validation.ok: return
-				if session.uv_vertices.is_empty() or is_zero_approx(validation.scale.x) or is_zero_approx(validation.scale.y): return
-				for uv in session.uv_vertices:
-					var mapped: Vector2 = uv * validation.scale + validation.offset
-					if not mapped.is_finite() or absf(mapped.x) > 16384 or absf(mapped.y) > 16384: return
-					if not validation.repeat and (mapped.x < -0.00001 or mapped.y < -0.00001 or mapped.x > 1.00001 or mapped.y > 1.00001): return
-				# Validate every member, but capture identical shared resources once.
-				var capture_key := Material3DSupport.sharing_key(material) + ":" + (str(material.albedo_texture.get_instance_id()) if material.albedo_texture else "none")
-				if not captured.has(capture_key):
-					captured[capture_key] = true
-					materials.append(material.duplicate())
-			if materials.is_empty(): return
+		if _material_surface_preload and _material_surface_preload.errors.has(surface_key):
+			_material_paint_warmup.reject_surface(surface_key, _material_surface_preload.errors[surface_key])
+			return
+		var input := _build_material_surface_preload(target.target_id, surface_key)
+		if input.has("error"):
+			_material_paint_warmup.reject_surface(surface_key, input.error)
+			return
+		if input.is_empty():
+			_material_paint_warmup.cancel()
+			_sync_material_loading_feedback()
+			return
 		var cache: Dictionary = _material_3d_channels.get(target.target_id, {})
 		var initialize: bool = _layer_session.session_kind == "3d" and (cache.get("key", "") != _material_surface_key(target) or cache.get("live", false))
-		_material_paint_warmup.request_surface(surface_key, MaterialPaintWarmup.Prepare.snapshot(target), materials, initialize)
+		_material_paint_warmup.request_surface(surface_key, input.target, input.materials, initialize)
 	if _material_panel.chosen.is_empty():
-		if not _material_paint_warmup.key.is_empty(): _material_paint_warmup.clear_choice()
+		if not _material_paint_warmup.key.is_empty(): _material_paint_warmup.clear_choice(true)
+		if _material_panel.selection_loading and _canvas.active_tool != GDDrawCanvasControl.ToolMode.ERASER: _material_paint_warmup.prepare_empty_brush()
 		return
 	_material_paint_warmup.request_choice(_material_paint_preparation_key(target), _material_panel.chosen, _material_panel.placement(), _canvas.active_tool == GDDrawCanvasControl.ToolMode.ERASER)
 
 
 func _take_material_paint_preparation(target) -> Dictionary:
-	if not _material_paint_warmup or _material_paint_warmup.prepared_result.is_empty(): return {}
+	if _material_surface_preload:
+		if _material_surface_preload.standby.surface_key == _material_surface_preparation_key(target):
+			_material_surface_preload.standby.request_choice(_material_paint_preparation_key(target), _material_panel.chosen, _material_panel.placement(), _canvas.active_tool == GDDrawCanvasControl.ToolMode.ERASER)
+		var ready: Dictionary = _material_surface_preload.take_standby(_material_paint_preparation_key(target))
+		if not ready.is_empty(): return ready
+	if not _material_paint_warmup or _material_paint_warmup.prepared_result.is_empty():
+		# Crossing to an already preloaded target during one continuous gesture.
+		if _material_3d_active and _material_surface_preload:
+			var surface: Dictionary = _material_surface_preload.take(_material_surface_preparation_key(target))
+			if not surface.is_empty():
+				if surface.get("conversion_only", false): return {"surface_conversion": surface.conversion}
+				var job := MaterialPaintWarmup.Prepare.Job.new()
+				# take() transfers this private preload out of the cache. There is no
+				# reader left to protect with another full surface snapshot. Uniform
+				# detail maps render identically at 1x1 until refinement expands them.
+				surface = MaterialPaintWarmup.Prepare.expand_surface(surface, job, _responsive_material_preview(target))
+				var result := MaterialPaintWarmup.Prepare.prepare_brush(surface.target, _material_panel.chosen, _material_panel.placement(), _canvas.active_tool == GDDrawCanvasControl.ToolMode.ERASER, job, false, surface.get("empty_brush", {}))
+				if not result.get("ok", false): return {}
+				result["converted"] = surface.converted
+				result.changed_structure = result.changed_structure or surface.converted
+				result["channels"] = surface.channels
+				for channel in result.channels:
+					var entry: Dictionary = result.channels[channel]
+					entry["texture"] = ImageTexture.create_from_image(entry.image)
+					if channel == &"heightmap": preload("res://addons/GDDraw/gddraw_displacement_center.gd").remember(entry.texture, entry.image)
+				return result
+		return {}
 	if _material_paint_warmup.key != _material_paint_preparation_key(target): return {}
 	return _material_paint_warmup.take()
 
 
 func _set_material_channel(channel: StringName) -> void:
+	if channel != &"albedo" and _material_performance_preview:
+		_material_panel.set_performance_preview(false)
 	if _material_3d_active: _resolve_3d_brush_gesture(false)
 	if not _material_gesture_node.is_empty(): _finish_material_gesture()
 	if _layer_session and _layer_session.session_kind == "3d" and not _layer_session.get_active_target().binding.get("material_surface", false) and channel != &"albedo":
 		_set_status("Paint a material stroke to initialize the surface channels first.")
 		channel = &"albedo"
+	# Albedo painting shares the canvas texture with the 3D surface. A channel
+	# inspection needs its own texture before refreshing scalar/normal pixels.
+	if _canvas and _material_channel == &"albedo" and channel != &"albedo": _canvas._texture = null
 	_material_channel = channel
 	if channel != &"albedo":
 		_material_mode = true
@@ -12297,6 +12529,7 @@ func _set_material_channel(channel: StringName) -> void:
 
 func _prepare_material_gesture(tool: int) -> bool:
 	if not _material_gesture_node.is_empty(): return true
+	Material3DSupport.clear_frame_sharing_keys()
 	var target = _layer_session.get_active_target()
 	var node = target.get_selected_layer() if target else null
 	if not node or target.is_node_effectively_locked(node.id): return false
@@ -12314,12 +12547,19 @@ func _prepare_material_gesture(tool: int) -> bool:
 		_set_status("Material is still loading." if _material_panel and _material_panel.selection_loading else "Choose a material before painting.")
 		return false
 	_advance_material_paint_preparation()
+	if _material_paint_warmup and _material_paint_warmup.surface_key == _material_surface_preparation_key(target) and not _material_paint_warmup.error.is_empty():
+		_set_status(_material_paint_warmup.error)
+		return false
 	var prepared := _take_material_paint_preparation(target)
+	var surface: Dictionary = prepared.get("surface_conversion", {})
+	if not surface.is_empty(): prepared = {}
+	if prepared.is_empty() and _active_material_surface_preloading():
+		_set_status("Preparing this paint surface…")
+		return false
 	if prepared.is_empty() and _material_paint_warmup and _material_paint_warmup.key == _material_paint_preparation_key(target):
 		_set_status(_material_paint_warmup.error if not _material_paint_warmup.error.is_empty() else "Preparing paint surface…")
 		return false
-	var surface := {}
-	if prepared.is_empty() and _layer_session.session_kind == "3d" and not target.binding.get("material_surface", false):
+	if prepared.is_empty() and surface.is_empty() and _layer_session.session_kind == "3d" and not target.binding.get("material_surface", false):
 		if not _texture_3d_layer_coordinator:
 			_set_status("Import this surface through the 3D hierarchy picker before Material painting.")
 			return false
@@ -12330,6 +12570,14 @@ func _prepare_material_gesture(tool: int) -> bool:
 	var choice: Dictionary = _material_panel.chosen
 	var placement: Dictionary = _material_panel.placement()
 	var previous_preview_key := _material_surface_key(target)
+	var original_display := {}
+	if not surface.is_empty() and _material_performance_preview and surface.get("albedo_tint", Color.WHITE) == Color.WHITE and _canvas.get_workspace_origin() == Vector2i.ZERO:
+		var image: Image = _canvas.get_display_image_reference()
+		# A neutral imported base beneath an opaque color stack cannot alter
+		# albedo. Share the existing color preview instead of recompositing the
+		# whole texture solely because its first material layer was created.
+		if image and image.get_size() == target.size and image.detect_alpha() == Image.ALPHA_NONE:
+			original_display = {"image": image, "texture": _canvas.get_display_texture_reference()}
 	if not _material_3d_active: _auto_layer_before = _layer_session.capture_state()
 	if not prepared.is_empty():
 		if prepared.changed_structure: MaterialPaintWarmup.Prepare.adopt(target, prepared.target)
@@ -12340,14 +12588,20 @@ func _prepare_material_gesture(tool: int) -> bool:
 			channels["key"] = _material_surface_key(target)
 			channels["surface_key"] = MaterialExport.surface_preview_key(target)
 			channels["live"] = false
+			if _material_performance_preview:
+				channels["albedo_only"] = true
+				channels["deferred"] = true
 			_material_3d_channels[target.target_id] = channels
 		if prepared.converted:
 			_texture_3d_layer_coordinator.restore_material_export_records()
-			_set_preview_light_enabled(true, false)
+			if not _preview_light_enabled: _set_preview_light_enabled(true, false)
 	if not surface.is_empty():
 		if not Material3DSupport.convert(target, surface): return false
 		_texture_3d_layer_coordinator.restore_material_export_records()
-		_set_preview_light_enabled(true, false)
+		if not _preview_light_enabled: _set_preview_light_enabled(true, false)
+		if not original_display.is_empty():
+			previous_preview_key = _material_surface_key(target)
+			_material_3d_channels[target.target_id] = {&"albedo": original_display, "key": previous_preview_key, "surface_key": MaterialExport.surface_preview_key(target), "live": false, "deferred": true, "albedo_only": true}
 	var fill_reference: Image
 	if tool == GDDrawCanvasControl.ToolMode.FILL:
 		fill_reference = prepared.get("channels", {}).get(&"albedo", {}).get("image")
@@ -12360,8 +12614,7 @@ func _prepare_material_gesture(tool: int) -> bool:
 	if reuse:
 		reuse = node.material_payload.uv_scale == placement.scale and node.material_payload.uv_offset == placement.offset and node.material_payload.repeat_texture == placement.repeat
 	if not reuse and tool != GDDrawCanvasControl.ToolMode.ERASER:
-		var mask := Image.create_empty(target.size.x, target.size.y, false, Image.FORMAT_R8)
-		var payload = MaterialPayload.create(choice.source, mask)
+		var payload = MaterialPayload.create_uniform(choice.source, target.size, 0)
 		payload.name = str(choice.name)
 		payload.uv_scale = placement.scale
 		payload.uv_offset = placement.offset
@@ -12376,7 +12629,7 @@ func _prepare_material_gesture(tool: int) -> bool:
 		# A new, empty coverage layer leaves every displayed channel unchanged.
 		# Keep that baseline so the first dab only composites its dirty region.
 		var cached: Dictionary = _material_3d_channels.get(target.target_id, {})
-		if cached.get("key", "") == previous_preview_key and not cached.get("live", false) and surface.is_empty():
+		if cached.get("key", "") == previous_preview_key and not cached.get("live", false) and (surface.is_empty() or not original_display.is_empty()):
 			cached["key"] = _material_surface_key(target)
 			cached["surface_key"] = MaterialExport.surface_preview_key(target)
 	_material_gesture_target = target.target_id
@@ -12393,7 +12646,8 @@ func _prepare_material_gesture(tool: int) -> bool:
 	# Switching the editable buffer from albedo to coverage does not change the
 	# displayed document. Retain it and refresh only pixels touched by the stroke.
 	var display: Dictionary = prepared.get("channels", {}).get(&"albedo", {}) if _material_channel == &"albedo" else {}
-	_canvas.set_layer_workspace_shared(_take_material_workspace(target, node), Vector2i.ZERO, target.size, surface.is_empty(), display.get("image"), display.get("texture"))
+	if display.is_empty(): display = original_display
+	_canvas.set_layer_workspace_shared(_take_material_workspace(target, node), Vector2i.ZERO, target.size, surface.is_empty() or not original_display.is_empty(), display.get("image"), display.get("texture"))
 	_syncing_layer_session = false
 	_sync_material_loading_feedback()
 	_restore_material_selection()
@@ -12414,7 +12668,7 @@ func _take_material_workspace(target, node) -> Image:
 	if cached.get("target_id", "") == target.target_id and cached.get("node_id", "") == node.id and cached.get("fingerprint", "") == node.material_payload.get_fingerprint():
 		var image: Image = cached.get("image")
 		if image and image.get_size() == target.size: return image
-	return MaterialPreview.workspace(node.material_payload.get_coverage_copy())
+	return node.material_payload.create_workspace()
 
 
 func _remember_material_workspace(target) -> void:
@@ -12469,10 +12723,10 @@ func _request_material_fill(start: Vector2i, mirror: bool, wrap: bool) -> void:
 		"selected": _canvas._has_selection, "selection_rect": _canvas._selection_rect,
 		"selection_mask": _canvas._selection_mask.duplicate() if _canvas._selection_mask else null,
 	}
-	options["channels"] = MaterialPayload.Source.CHANNELS if _layer_session.session_kind == "3d" else [&"albedo"]
+	options["channels"] = MaterialPayload.Source.CHANNELS if _layer_session.session_kind == "3d" and not _material_performance_preview else [&"albedo"]
 	options["baseline"] = {}
 	var cached: Dictionary = _material_3d_channels.get(target.target_id, {})
-	if cached.get("key", "") == _material_surface_key(target) and not cached.get("live", false):
+	if cached.get("key", "") == _material_surface_key(target) and not cached.get("live", false) and not cached.get("deferred", false):
 		for channel in options.channels:
 			if cached.has(channel): options.baseline[channel] = cached[channel].image.duplicate()
 	elif _layer_session.session_kind != "3d":
@@ -12511,6 +12765,9 @@ func _complete_material_fill(result: Dictionary) -> void:
 	channels["key"] = _material_surface_key(target)
 	channels["surface_key"] = MaterialExport.surface_preview_key(target)
 	channels["live"] = false
+	if _material_performance_preview:
+		channels["albedo_only"] = true
+		channels["deferred"] = true
 	if _layer_session.session_kind == "3d": _material_3d_channels[target.target_id] = channels
 	_material_workspace_cache = {}
 	_clear_material_gesture()
@@ -12530,6 +12787,7 @@ func _complete_material_fill(result: Dictionary) -> void:
 
 func _commit_material_gesture() -> void:
 	var target = _layer_session.get_target(_material_gesture_target)
+	if target and _responsive_material_preview(target): _sync_3d_paint_texture()
 	if not target or not target.paint_material_coverage(_material_gesture_node, _canvas._image, _canvas.material_dirty_rect):
 		call_deferred("_finish_auto_layer_if_idle")
 		return
@@ -12537,15 +12795,17 @@ func _commit_material_gesture() -> void:
 	_auto_layer_before = {}
 	_remember_material_workspace(target)
 	_clear_material_gesture()
+	var deferred := _promote_deferred_material_preview(target)
 	_push_layer_session_state_undo(before)
 	_auto_layer_syncing = true
-	_sync_canvas_to_active_layer(true)
+	if deferred: _sync_canvas_to_active_layer(false, true)
+	else: _sync_canvas_to_active_layer(true)
 	_auto_layer_syncing = false
 	_restore_material_selection()
 	_material_selection.clear()
 	_refresh_layers_tree()
 	_update_selection_action_buttons()
-	_set_status("Material coverage updated across all surface channels. Viewing " + str(_material_channel) + ".")
+	_set_status("Material coverage updated. Performance preview uses albedo." if _material_performance_preview else ("Material coverage updated; refining preview..." if deferred else "Material coverage updated across all surface channels. Viewing " + str(_material_channel) + "."))
 	_sync_3d_paint_texture()
 
 
@@ -12729,9 +12989,18 @@ func _process_canvas_hover_uv(uv: Vector2, has_hover: bool) -> void:
 
 
 func _on_3d_paint_uv_started(hit: Dictionary) -> bool:
+	Material3DSupport.clear_frame_sharing_keys()
 	_resolve_3d_brush_gesture(false)
 	if _material_mode and _canvas and _canvas.active_tool in [GDDrawCanvasControl.ToolMode.BRUSH, GDDrawCanvasControl.ToolMode.ERASER]:
+		if not _texture_3d_layer_coordinator or not _is_3d_brush_hit_allowed(hit): return false
+		# Choose the clicked object before preparing, so an unrelated active target
+		# cannot repeatedly replace the requested object's warmup between clicks.
+		if not _route_3d_hit_to_paint_target(hit): return false
 		_advance_material_paint_preparation()
+		if _material_paint_warmup and not _material_paint_warmup.error.is_empty():
+			_set_status(_material_paint_warmup.error)
+			return false
+		if _active_material_surface_preloading(): return false
 		if _material_paint_warmup and _material_paint_warmup.busy(): return false
 		if not _texture_3d_layer_coordinator or not _is_3d_brush_hit_allowed(hit): return false
 		_material_3d_active = true
@@ -12975,7 +13244,7 @@ func _set_active_3d_binding(binding_key: String, synchronize_scene_selection: bo
 				"target_id": str(binding.get("target_id", "")),
 				"group_id": group_id,
 			})
-	if not synchronize_scene_selection or not _editor_selection:
+	if not synchronize_scene_selection or not _editor_selection or not _is_3d_scene_sync_enabled():
 		return
 	var scene_group_id := _get_root_object_group_id(group_id)
 	var source_node: Node = _resolve_object_group_source_node(scene_group_id)
@@ -13027,6 +13296,7 @@ func _suspend_material_3d_stroke() -> void:
 			channels["key"] = _material_surface_key(target)
 			channels["surface_key"] = MaterialExport.surface_preview_key(target)
 			channels["live"] = false
+		_promote_deferred_material_preview(target)
 	_remember_material_workspace(target)
 	_material_3d_segments[target_id] = state
 	var completed: Dictionary = _material_3d_channels.get(target_id, {})
@@ -14363,6 +14633,7 @@ func _save_layered_project() -> void:
 
 
 func _save_layered_project_to_path(path: String) -> bool:
+	if _defer_material_save(func(): _save_layered_project_to_path(path)): return false
 	_prepare_layer_operation()
 	var normalized_path := _normalize_layer_document_path(path)
 	if normalized_path.is_empty():
@@ -14382,6 +14653,29 @@ func _save_layered_project_to_path(path: String) -> bool:
 	_sync_menu_state()
 	_set_status("Saved layered project " + normalized_path)
 	return true
+
+
+func _has_loading_material_sources() -> bool:
+	if not _layer_session: return false
+	for target in _layer_session.paint_targets:
+		if MaterialExport.has_loading_sources(target.nodes): return true
+	return false
+
+
+func _defer_material_save(continuation: Callable) -> bool:
+	if not _has_loading_material_sources(): return false
+	_set_status("Finishing material detail before saving…")
+	if not _material_save_waiting: _wait_for_material_save(_layer_session, continuation)
+	return true
+
+
+func _wait_for_material_save(session, continuation: Callable) -> void:
+	_material_save_waiting = true
+	var targets: Array = session.paint_targets.duplicate()
+	while is_inside_tree() and _layer_session == session and session.paint_targets == targets and _has_loading_material_sources():
+		await get_tree().process_frame
+	_material_save_waiting = false
+	if is_inside_tree() and _layer_session == session and session.paint_targets == targets: continuation.call()
 
 
 func _refresh_3d_layer_scene_dependency() -> bool:
@@ -14469,6 +14763,7 @@ func _get_scene_relative_node_path(scene_root: Node, source: Node) -> String:
 
 
 func _on_layered_project_path_selected(path: String) -> void:
+	if _defer_material_save(func(): _on_layered_project_path_selected(path)): return
 	var succeeded := _save_layered_project_to_path(path)
 	if _save_layered_for_3d_transition:
 		var transition := _layered_save_transition
@@ -15595,6 +15890,7 @@ func _update_document_session_preview() -> void:
 
 
 func _save_2d_before_3d_session() -> void:
+	if _defer_material_save(_save_2d_before_3d_session): return
 	if not _is_starting_3d_transition():
 		return
 	if not _layer_document_path.is_empty():
@@ -15941,6 +16237,7 @@ func _finish_3d_layer_import(coordinator, discovery: Dictionary, result: Diction
 	_update_3d_session_status()
 	_sync_menu_state()
 	_set_status(str(result.get("message", "Opened the selected 3D paint targets.")))
+	_advance_material_surface_preloads()
 
 
 func _begin_3d_texture_session(surface_target: Node3D, create_if_missing := false, skip_guard := false, material_slot := 0) -> void:
@@ -16260,6 +16557,9 @@ func _advance_3d_batch_save_workflow() -> void:
 
 
 func _advance_3d_batch_writes() -> void:
+	if _has_loading_material_sources():
+		_save_3d_batch_dialog.set_busy(true, "Finishing material detail before saving…", 0, 1)
+		return
 	var rows: Array = _batch_texture_save_context.get("rows", [])
 	var row_index := int(_batch_texture_save_context.get("index", 0))
 	if row_index >= rows.size():
@@ -16764,6 +17064,7 @@ func _try_assign_imported_3d_texture() -> void:
 
 
 func _complete_saved_3d_transition(transition: int) -> void:
+	if _defer_material_save(func(): _complete_saved_3d_transition(transition)): return
 	if transition == SessionTransition.NONE:
 		_update_3d_session_status()
 		_set_status("Saved the active 3D texture.")
@@ -17162,16 +17463,214 @@ func _material_surface_key(target) -> String:
 	return MaterialExport.preview_key(target)
 
 
+func _set_material_preparation_quality() -> void:
+	if _material_paint_warmup: _material_paint_warmup.albedo_only = _material_performance_preview
+	if _material_surface_preload:
+		_material_surface_preload.worker.albedo_only = _material_performance_preview
+		_material_surface_preload.standby.albedo_only = _material_performance_preview
+
+
+func _apply_material_preview_quality() -> void:
+	if not _material_panel or not _material_paint_warmup: return
+	if _material_panel.performance_preview == _material_performance_preview: return
+	# Finish a stroke with its existing mode. Fills own a private snapshot and
+	# publish on completion; the process loop applies the requested mode afterward.
+	if _material_fill_task and _material_fill_task.busy(): return
+	if not _paint_3d_gesture_before.is_empty(): _resolve_3d_brush_gesture(false)
+	_finish_material_gesture()
+	_material_performance_preview = _material_panel.performance_preview
+	_material_paint_warmup.cancel()
+	_material_surface_preload.reset()
+	_material_refinement.clear()
+	_material_preload_session = ""
+	_set_material_preparation_quality()
+	_advance_material_surface_preloads()
+	if _material_performance_preview:
+		_material_channel = &"albedo"
+		for cache in _material_3d_channels.values():
+			for channel in MaterialPayload.Source.CHANNELS:
+				if channel == &"albedo": continue
+				if channel == &"heightmap" and cache.has(channel) and cache[channel].get("texture"):
+					preload("res://addons/GDDraw/gddraw_displacement_center.gd").forget(cache[channel].texture.get_instance_id())
+				cache.erase(channel)
+			cache["albedo_only"] = true
+			cache["deferred"] = true
+	elif _layer_session:
+		for target in _layer_session.paint_targets:
+			var cache: Dictionary = _material_3d_channels.get(target.target_id, {})
+			if not cache.has(&"albedo"): continue
+			if not MaterialPayload.Source.CHANNELS.all(func(channel): return cache.has(channel)): cache["albedo_only"] = true
+			cache["deferred"] = true
+			cache["deferred_rect"] = Rect2i(Vector2i.ZERO, target.size)
+			_promote_deferred_material_preview(target)
+	_refresh_material_3d_previews()
+	if _canvas: _canvas._refresh_display_texture()
+	_update_tool_options_visibility()
+	_sync_material_loading_feedback()
+	_set_status("Performance preview: albedo only. Saving includes all channels." if _material_performance_preview else "Quality preview: rebuilding material details in the background.")
+
+
+func _configure_albedo_preview(material: StandardMaterial3D) -> void:
+	for property in ["roughness_texture", "metallic_texture", "normal_texture", "ao_texture", "heightmap_texture"]:
+		material.set(property, null)
+	material.normal_enabled = false
+	material.ao_enabled = false
+	material.heightmap_enabled = false
+	material.roughness = 1.0
+	material.metallic = 0.0
+	ViewportDisplacement.Adapter.attach(material, {})
+
+
+## CPU composite buffers only; excludes source images, history, and GPU storage.
+## get_data_size does not make a full image readback/copy just to measure memory.
+func _material_preview_buffer_bytes() -> int:
+	var bytes := 0
+	var seen := {}
+	for cache in _material_3d_channels.values():
+		for channel in MaterialPayload.Source.CHANNELS:
+			var image: Image = cache.get(channel, {}).get("image")
+			if image and not seen.has(image.get_instance_id()):
+				seen[image.get_instance_id()] = true
+				bytes += image.get_data_size()
+	return bytes
+
+
+func _responsive_material_preview(target) -> bool:
+	if _material_performance_preview: return _layer_session.session_kind == "3d" and _material_channel == &"albedo"
+	return _material_panel != null and _material_panel.responsive_preview and _material_refinement != null and _layer_session.session_kind == "3d" and _material_channel == &"albedo" and target.size.x * target.size.y >= 1024 * 1024 and _canvas.active_tool in [GDDrawCanvasControl.ToolMode.BRUSH, GDDrawCanvasControl.ToolMode.ERASER]
+
+
+func _can_publish_material_refinement() -> bool:
+	return not _material_3d_active and _paint_3d_gesture_before.is_empty() and (_canvas == null or (not _canvas._is_drawing and not _canvas.is_uv_stroke_active())) and (not is_inside_tree() or not get_viewport().gui_is_dragging())
+
+
+func _can_publish_material_details() -> bool:
+	if not _can_publish_material_refinement(): return false
+	if _material_fill_task and _material_fill_task.busy(): return false
+	var readers: Array = [_material_paint_warmup, _material_refinement]
+	if _material_surface_preload: readers.append_array([_material_surface_preload.worker, _material_surface_preload.standby])
+	# A completed but unconsumed fill/warmup can still adopt its snapshot. Wait
+	# for jobs to be consumed, not just for their CPU threads to stop running.
+	for reader in readers:
+		if reader and reader._job: return false
+	return true
+
+
+func _on_material_details_resolved(ticket) -> void:
+	if not _layer_session: return
+	for target in _layer_session.paint_targets:
+		if not _nodes_use_material_ticket(target.nodes, ticket): continue
+		var node = target.find_node(str(_material_workspace_cache.get("node_id", "")))
+		if _material_workspace_cache.get("target_id", "") == target.target_id and node and node.is_material_layer():
+			_material_workspace_cache["fingerprint"] = node.material_payload.get_fingerprint()
+		var cache: Dictionary = _material_3d_channels.get(target.target_id, {})
+		if cache.has(&"albedo"):
+			cache["deferred"] = true
+			cache["deferred_rect"] = Rect2i(Vector2i.ZERO, target.size)
+			_promote_deferred_material_preview(target)
+	# Source fingerprints invalidate CPU preview tiles automatically. No history
+	# operation is added: these are the same strokes with their finished source.
+	if _material_channel != &"albedo": _sync_canvas_to_active_layer()
+
+
+func _nodes_use_material_ticket(nodes: Array, ticket) -> bool:
+	for node in nodes:
+		if node.is_material_layer() and node.material_payload._source == ticket: return true
+		if _nodes_use_material_ticket(node.children, ticket): return true
+	return false
+
+
+func _accept_material_refinement(target_id: String, key: String) -> bool:
+	if _material_performance_preview: return false
+	var target = _layer_session.get_target(target_id) if _layer_session else null
+	var cache: Dictionary = _material_3d_channels.get(target_id, {})
+	return target != null and cache.get("deferred", false) and MaterialExport.surface_preview_key(target) == key and cache.get("surface_key", "") == key
+
+
+func _build_material_refinement(target_id: String, key: String) -> Dictionary:
+	if not _accept_material_refinement(target_id, key): return {}
+	var target = _layer_session.get_target(target_id)
+	var cache: Dictionary = _material_3d_channels[target_id]
+	var baseline := {}
+	var region: Rect2i = cache.get("deferred_rect", Rect2i())
+	# A full rebuild does not read old pixels. Avoid copying all old detail maps
+	# on the editor thread only to overwrite every pixel in the worker.
+	if region.has_area() and region != Rect2i(Vector2i.ZERO, target.size):
+		for channel in MaterialPayload.Source.CHANNELS:
+			if channel != &"albedo" and cache.has(channel): baseline[channel] = cache[channel].image.duplicate()
+	return {"target": MaterialPaintWarmup.Prepare.snapshot(target), "baseline": baseline, "region": region}
+
+
+func _promote_deferred_material_preview(target) -> bool:
+	var cache: Dictionary = _material_3d_channels.get(target.target_id, {})
+	if not cache.get("deferred", false): return false
+	cache["key"] = _material_surface_key(target)
+	cache["surface_key"] = MaterialExport.surface_preview_key(target)
+	cache["live"] = false
+	_paint_3d_target_display_cache[target.target_id] = cache.albedo.image
+	if _material_performance_preview: return true
+	var id: String = target.target_id
+	var key: String = cache.surface_key
+	_material_refinement.request(id, key, func(): return _build_material_refinement(id, key))
+	return true
+
+
+func _complete_material_refinement(target_id: String, key: String, channels: Dictionary) -> void:
+	if not _accept_material_refinement(target_id, key): return
+	var cache: Dictionary = _material_3d_channels[target_id]
+	for channel in channels: cache[channel] = channels[channel]
+	cache.erase("deferred")
+	cache.erase("albedo_only")
+	cache.erase("deferred_rect")
+	var target = _layer_session.get_target(target_id)
+	if _paint_3d_mesh and str(_paint_3d_mesh.get_meta("gddraw_target_id", "")) == target_id:
+		_configure_material_surface_preview(_paint_3d_material, target, cache)
+	for preview in _paint_3d_context_meshes:
+		if str(preview.get_meta("gddraw_target_id", "")) == target_id:
+			_configure_material_surface_preview(_paint_3d_context_material_by_target.get(str(preview.get_meta("gddraw_preview_id", ""))), target, cache)
+
+
+func _fail_material_refinement(target_id: String, key: String, message: String) -> void:
+	if not _accept_material_refinement(target_id, key): return
+	# Recover with the existing exact compositor if a worker cannot be started.
+	_material_3d_channels.erase(target_id)
+	_refresh_material_3d_previews()
+	_set_status(message)
+
+
 func _material_surface_channels(target, live_workspace: Image = null, region := Rect2i(), prepared_albedo: Dictionary = {}) -> Dictionary:
 	var key := _material_surface_key(target)
 	var surface_key := MaterialExport.surface_preview_key(target)
 	var cached: Dictionary = _material_3d_channels.get(target.target_id, {})
+	if not live_workspace and cached.get("deferred", false) and cached.get("surface_key", "") != surface_key:
+		cached.erase("deferred")
+		cached.erase("deferred_rect")
 	var current: bool = cached.get("key", "") == key
 	if not live_workspace and current and not cached.get("live", false): return cached
 	var area := region.intersection(Rect2i(Vector2i.ZERO, target.size))
 	if live_workspace and current and not area.has_area(): return cached
 	if not current or not live_workspace: area = Rect2i(Vector2i.ZERO, target.size)
-	for channel in MaterialPayload.Source.CHANNELS:
+	if live_workspace and _responsive_material_preview(target) and not prepared_albedo.is_empty() and (_material_performance_preview or cached.get("albedo_only", false) or MaterialPayload.Source.CHANNELS.all(func(channel): return cached.has(channel))):
+		cached[&"albedo"] = prepared_albedo
+		cached["deferred_rect"] = cached.get("deferred_rect", Rect2i()).merge(area) if cached.get("deferred_rect", Rect2i()).has_area() else area
+		cached["deferred"] = true
+		if _material_performance_preview: cached["albedo_only"] = true
+		cached["key"] = key
+		cached["live"] = true
+		_material_3d_channels[target.target_id] = cached
+		return cached
+	if live_workspace and cached.get("deferred", false):
+		area = area.merge(cached.get("deferred_rect", Rect2i()))
+		cached.erase("deferred")
+		cached.erase("deferred_rect")
+	# A synchronous edit must expand a compact baseline for the whole target,
+	# rather than accidentally uploading its small dirty patch as the whole map.
+	var preview_channels: Array = [&"albedo"] if _material_performance_preview or cached.get("albedo_only", false) else MaterialPayload.Source.CHANNELS
+	for channel in preview_channels:
+		if cached.has(channel) and cached[channel].image.get_size() != target.size:
+			area = Rect2i(Vector2i.ZERO, target.size)
+			break
+	for channel in preview_channels:
 		if not live_workspace and channel != &"albedo" and cached.has(channel) and cached.get("surface_key", "") == surface_key and not cached.get("live", false): continue
 		if channel == &"albedo" and not prepared_albedo.is_empty():
 			cached[channel] = prepared_albedo
@@ -17195,7 +17694,12 @@ func _material_surface_channels(target, live_workspace: Image = null, region := 
 	cached["key"] = key
 	cached["surface_key"] = surface_key
 	cached["live"] = live_workspace != null
+	if preview_channels.size() == 1:
+		cached["albedo_only"] = true
+		cached["deferred"] = true
+		cached["deferred_rect"] = Rect2i(Vector2i.ZERO, target.size)
 	_material_3d_channels[target.target_id] = cached
+	if cached.get("albedo_only", false) and not live_workspace: _promote_deferred_material_preview(target)
 	return cached
 
 
@@ -17207,11 +17711,17 @@ func _configure_material_surface_preview(material: StandardMaterial3D, target, c
 		for property in original: material.set(property, original[property])
 		material.set_meta("gddraw_surface_channels", false)
 		ViewportDisplacement.Adapter.attach(material, material.get_meta("gddraw_original_displacement", {}))
+		if _material_performance_preview: _configure_albedo_preview(material)
 		material.emit_changed()
 		return
 	if channels.is_empty(): channels = _material_surface_channels(target)
 	material.albedo_color = Color.WHITE
 	material.albedo_texture = channels.albedo.texture
+	if _material_performance_preview or not MaterialPayload.Source.CHANNELS.all(func(channel): return channels.has(channel)):
+		_configure_albedo_preview(material)
+		material.set_meta("gddraw_surface_channels", true)
+		material.emit_changed()
+		return
 	material.roughness_texture = channels.roughness.texture
 	material.metallic_texture = channels.metallic.texture
 	material.normal_texture = channels.normal.texture
@@ -17298,6 +17808,7 @@ func _clear_3d_paint_mesh(preserve_material_channels := false) -> void:
 	_resolve_3d_brush_gesture(true)
 	if not preserve_material_channels:
 		_material_3d_channels.clear()
+		if _material_refinement: _material_refinement.clear()
 	else:
 		for target_id in _material_3d_channels.keys():
 			if not _layer_session or not _layer_session.get_target(target_id): _material_3d_channels.erase(target_id)
@@ -19921,6 +20432,8 @@ func _on_editor_selection_changed() -> void:
 		return
 	if not _texture_3d_session or not _texture_3d_session.has_active_session():
 		_update_3d_selection_status()
+		return
+	if not _is_3d_scene_sync_enabled():
 		return
 	if not _texture_3d_layer_coordinator or not _layer_session or not _editor_selection:
 		return

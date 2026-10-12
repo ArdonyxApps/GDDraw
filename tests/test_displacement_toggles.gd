@@ -57,7 +57,7 @@ func _run():
 	check(not panel.grid.displacement_enabled and not panel.selected_preview.displacement_enabled, "quick toggle disables sphere and thumbnail displacement")
 	check(not panel.menu.get_popup().is_item_checked(panel.menu.get_popup().get_item_index(4)) and not settings.values.material_displacement_previews, "quick toggle updates menu and persisted preference")
 	panel._menu_action(4)
-	check(panel.displacement_button.button_pressed and panel.displacement_button.icon.resource_path.ends_with("displacement_1.svg"), "menu restores quick toggle and active icon")
+	check(panel.displacement_button.button_pressed and panel.displacement_button.icon.resource_path.ends_with("mountain_1.svg"), "menu restores quick toggle and active icon")
 	panel.preview_mode.select(1)
 	panel._update_preview()
 	check(panel.displacement_button.disabled and panel.displacement_previews, "flat channel disables quick toggle without changing global preference")

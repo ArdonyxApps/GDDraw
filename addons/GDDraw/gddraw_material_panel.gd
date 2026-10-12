@@ -10,6 +10,12 @@ signal filesystem_refresh_requested
 signal material_asset_updated(path: String, previous: Material, material: Material)
 signal reveal_requested(path: String)
 signal prepare_edges_requested
+signal responsive_preview_changed
+signal painting_quality_changed
+
+var performance_preview := false
+signal material_details_resolved(ticket)
+var responsive_preview := true
 const Library := preload("res://addons/GDDraw/gddraw_material_library.gd")
 const Source := preload("res://addons/GDDraw/gddraw_material_source.gd")
 const Grid := preload("res://addons/GDDraw/gddraw_material_grid.gd")
@@ -51,6 +57,8 @@ var _settings_surface: PanelContainer
 var placement_button: Button
 var cancel_button: Button
 var scale_x: SpinBox
+var scale_link: Button
+var offset_link: Button
 var scale_y: SpinBox
 var offset_x: SpinBox
 var offset_y: SpinBox
@@ -62,6 +70,7 @@ var save_dialog: ConfirmationDialog
 var save_name: LineEdit
 var save_notice: Label
 var _save_task: Editor.Task
+var _save_copy_waiting := false
 var _saved_material: Material
 const Asset := preload("res://addons/GDDraw/gddraw_material_asset.gd")
 var material_name: LineEdit
@@ -80,6 +89,8 @@ func _init() -> void:
 	selection.loading.connect(_selection_loading)
 	selection.resolved.connect(_selection_resolved)
 	selection.failed.connect(_selection_failed)
+	selection.details_resolved.connect(_details_resolved)
+	selection.details_failed.connect(_details_failed)
 	add_theme_constant_override("separation", 6)
 	var toolbar := HBoxContainer.new()
 	add_child(toolbar)
@@ -117,10 +128,22 @@ func _init() -> void:
 	popup.add_item("Export Painted Material…", 2)
 	popup.add_item("Replace Selected Layer Material", 3)
 	popup.add_check_item("Displacement previews", 4)
+	popup.add_check_item("Responsive painting preview", 6)
+	popup.set_item_tooltip(popup.get_item_index(6), "For large surfaces, show albedo while painting and refine material detail after release. Final texture resolution is unchanged.")
 	popup.add_item("Prepare selected mesh edges…", 5)
+	popup.add_separator("Painting Preview")
+	popup.add_radio_check_item("Performance — Albedo", 7)
+	popup.add_radio_check_item("Quality — All Channels", 8)
+	popup.set_item_tooltip(popup.get_item_index(7), "Paint with albedo and basic lighting. Detail previews stay unloaded; saving still builds every channel at full resolution.")
+	popup.set_item_tooltip(popup.get_item_index(8), "Preview all material channels. Uses more memory; details rebuild in the background when switching from Performance.")
 	popup.set_item_checked(popup.get_item_index(4), true)
 	popup.add_separator("View")
 	for i in range(3): popup.add_radio_check_item(["Small Tiles", "Medium Tiles", "Large Tiles"][i], 10 + i)
+	popup.add_separator("Preview Object")
+	for i in Sphere.SHAPE_NAMES.size(): popup.add_radio_check_item(Sphere.SHAPE_NAMES[i], 20 + i)
+	popup.add_separator("Preview Lighting")
+	popup.add_check_item("Top Light", 30)
+	popup.add_check_item("Bottom Light", 31)
 	popup.id_pressed.connect(_menu_action)
 	popup.about_to_popup.connect(_update_menu)
 	toolbar.add_child(menu)
@@ -138,7 +161,12 @@ func _init() -> void:
 	grid.scroll = scroll
 	grid.selected.connect(_choose)
 	grid.context_requested.connect(_context_requested)
-	scroll.add_child(grid)
+	var grid_margin := MarginContainer.new()
+	grid_margin.size_flags_horizontal = SIZE_EXPAND_FILL
+	grid_margin.add_theme_constant_override("margin_left", 8)
+	grid_margin.add_theme_constant_override("margin_right", 8)
+	scroll.add_child(grid_margin)
+	grid_margin.add_child(grid)
 	scroll.get_v_scroll_bar().value_changed.connect(func(_value): grid._refresh())
 	scroll.resized.connect(grid._refresh)
 	details = PanelContainer.new()
@@ -163,6 +191,8 @@ func _init() -> void:
 	preview_area.name = "PreviewArea"
 	_details_content.add_child(preview_area)
 	selected_preview = Sphere.new()
+	selected_preview.add_preview_controls()
+	selected_preview.preview_options_changed.connect(func(shape, lights): _set_preview_options(shape, lights, true))
 	selected_preview.custom_minimum_size = Vector2(0, 144)
 	selected_preview.size_flags_vertical = SIZE_SHRINK_CENTER
 	selected_preview.viewport.size = Vector2i(256, 256)
@@ -185,7 +215,7 @@ func _init() -> void:
 	zoom = preload("res://addons/GDDraw/gddraw_material_zoom.gd").new()
 	zoom.changed.connect(_set_preview_zoom)
 	zoom_row.add_child(zoom)
-	displacement_button = zoom.add_icon_button(preload("res://addons/GDDraw/icons/displacement/displacement_0.svg"), "Displacement previews")
+	displacement_button = zoom.add_icon_button(preload("res://addons/GDDraw/icons/mountain/mountain_0.svg"), "Displacement previews")
 	displacement_button.toggle_mode = true
 	displacement_button.toggled.connect(func(enabled): _set_displacement_previews(enabled, true))
 	zoom.move_child(displacement_button, 0)
@@ -209,7 +239,7 @@ func _init() -> void:
 	preview_mode = OptionButton.new()
 	preview_mode.fit_to_longest_item = false
 	preview_mode.size_flags_horizontal = SIZE_EXPAND_FILL
-	preview_mode.add_item("Material Sphere")
+	preview_mode.add_item("Material")
 	for channel_name in Source.CHANNELS:
 		preview_mode.add_item(Source.channel_label(channel_name))
 		preview_mode.set_item_metadata(preview_mode.item_count - 1, channel_name)
@@ -262,6 +292,7 @@ func _init() -> void:
 	_preview_timer.timeout.connect(_update_preview)
 	add_child(_preview_timer)
 	editor = Editor.new()
+	editor.preview.preview_options_changed.connect(func(shape, lights): _set_preview_options(shape, lights, true))
 	editor.set_preview_background(details.get_theme_stylebox("panel").bg_color)
 	editor.created.connect(_create_material)
 	add_child(editor)
@@ -302,10 +333,9 @@ func _placement_pair(title: String, initial: float, parent: Control) -> Array[Sp
 	label.custom_minimum_size.x = 44
 	row.add_child(label)
 	var result: Array[SpinBox] = []
+	var link := preload("res://addons/GDDraw/gddraw_axis_link.gd").new()
 	for axis in ["X", "Y"]:
-		var axis_label := Label.new()
-		axis_label.text = axis
-		row.add_child(axis_label)
+		preload("res://addons/GDDraw/gddraw_axis_link.gd").add_axis_label(row, axis, link if axis == "Y" else null)
 		var spin := SpinBox.new()
 		spin.min_value = -1000
 		spin.max_value = 1000
@@ -316,9 +346,12 @@ func _placement_pair(title: String, initial: float, parent: Control) -> Array[Sp
 		spin.get_line_edit().add_theme_constant_override("minimum_character_width", 3)
 		spin.size_flags_horizontal = SIZE_EXPAND_FILL
 		spin.tooltip_text = title + " " + axis
-		spin.value_changed.connect(func(_value): _draft_changed())
 		row.add_child(spin)
 		result.append(spin)
+	link.bind_axes(result[0], result[1], title == "Scale")
+	for field in result: field.value_changed.connect(func(_value): _draft_changed())
+	if title == "Scale": scale_link = link
+	else: offset_link = link
 	return result
 
 func style_details(background: Color, image_background: Color) -> void:
@@ -335,6 +368,8 @@ func style_details(background: Color, image_background: Color) -> void:
 
 func configure(settings: Object, previewer: Object = null, filesystem: Object = null) -> void:
 	_settings = settings
+	responsive_preview = bool(settings.get_project_metadata("GDDraw", "material_responsive_preview", true)) if settings else true
+	performance_preview = bool(settings.get_project_metadata("GDDraw", "material_performance_preview", false)) if settings else false
 	_display_names = settings.get_project_metadata("GDDraw", "material_display_names", {}) if settings else {}
 	_set_displacement_previews(bool(settings.get_project_metadata("GDDraw", "material_displacement_previews", true)) if settings else true)
 	folder = str(settings.get_project_metadata("GDDraw", "material_directory", Library.DEFAULT_FOLDER)) if settings else Library.DEFAULT_FOLDER
@@ -346,6 +381,7 @@ func configure(settings: Object, previewer: Object = null, filesystem: Object = 
 			if filesystem.has_signal(event) and not filesystem.is_connected(event, _material_files_changed):
 				filesystem.connect(event, _material_files_changed)
 	grid.set_mode(int(settings.get_project_metadata("GDDraw", "material_tile_size", 1)) if settings else 1)
+	_set_preview_options(int(settings.get_project_metadata("GDDraw", "material_preview_shape", 0)) if settings else 0, int(settings.get_project_metadata("GDDraw", "material_preview_lights", 1)) if settings else 1)
 	rescan()
 
 func _preview_invalidated(path: String) -> void:
@@ -355,7 +391,7 @@ func _preview_invalidated(path: String) -> void:
 func _material_files_changed(paths: PackedStringArray) -> void:
 	selection.invalidate(paths)
 	# A changed texture can affect multiple material thumbnails.
-	for index in grid.wanted:
+	for index in grid.preview_indices():
 		var entry: Dictionary = library.entries[index]
 		if entry.has("path") and Selection._intersects(Selection._dependencies(entry.path), paths):
 			grid.invalidate_preview(entry.path)
@@ -426,6 +462,25 @@ func _selection_resolved(choice: Dictionary, index: int) -> void:
 func placement() -> Dictionary:
 	return {"scale": chosen.get("scale", Vector2.ONE), "offset": chosen.get("offset", Vector2.ZERO), "repeat": chosen.get("repeat", true)}
 
+func _details_resolved(ticket, choice: Dictionary) -> void:
+	# Refresh artwork first, before selection observers request another warmup.
+	material_details_resolved.emit(ticket)
+	if chosen.get("source") == ticket:
+		chosen.source = choice.source
+		chosen["displacement"] = choice.source.get_displacement()
+		edit_button.disabled = false
+		_update_preview()
+	loading_changed.emit()
+
+func _details_failed(ticket, message: String) -> void:
+	if chosen.get("source") == ticket:
+		chosen = {}
+		_update_labels()
+		selection_loading = false
+	# An older material failing must not unlock a newer foreground selection.
+	_status(message + " Choose or reimport the material again to retry.")
+	loading_changed.emit()
+
 func draft_placement() -> Dictionary:
 	return {"scale": Vector2(scale_x.value, scale_y.value), "offset": Vector2(offset_x.value, offset_y.value), "repeat": repeat_button.button_pressed}
 
@@ -434,6 +489,8 @@ func _load_placement(scale: Vector2, offset: Vector2, repeat_texture: bool) -> v
 	scale_y.set_value_no_signal(scale.y)
 	offset_x.set_value_no_signal(offset.x)
 	offset_y.set_value_no_signal(offset.y)
+	scale_link.rebase()
+	offset_link.rebase()
 	repeat_button.set_pressed_no_signal(repeat_texture)
 	_draft_changed()
 
@@ -468,7 +525,7 @@ func select_layer(node, editable: bool, restore_source := true) -> void:
 		selection.cancel()
 		selection_loading = false
 		var payload = node.material_payload
-		chosen = {"name": node.name, "source": payload.get_source(), "scale": payload.uv_scale, "offset": payload.uv_offset, "repeat": payload.repeat_texture}
+		chosen = {"name": node.name, "source": payload._source, "scale": payload.uv_scale, "offset": payload.uv_offset, "repeat": payload.repeat_texture}
 		_editing_layer = true
 		grid.selected_index = -1
 		grid.queue_redraw()
@@ -494,7 +551,7 @@ func _update_labels() -> void:
 	material_name.editable = not _editing_layer and Asset.writable(chosen.get("path", ""))
 	material_name.tooltip_text = "Material display name; file paths stay unchanged." if material_name.editable else "Save a library copy to rename this material. Layer names can be edited in Layers."
 	rename_button.disabled = true
-	edit_button.disabled = chosen.is_empty()
+	edit_button.disabled = chosen.is_empty() or chosen.source.is_loading() or not chosen.source.loading_error().is_empty()
 	edit_button.text = "Edit Material…" if not _editing_layer and Asset.writable(chosen.get("path", "")) else "Edit a Copy…"
 	settings_button.tooltip_text = ("Layer: " if _editing_layer else "Material: ") + str(chosen.get("name", "No material"))
 	if _editing_layer and not _editable: settings_button.tooltip_text += " (locked)"
@@ -504,6 +561,7 @@ func _update_labels() -> void:
 	_update_preview()
 
 func set_paint_preparation_message(message: String) -> void:
+	if message.is_empty() and selection.details_busy(): message = "Ready to paint · loading material detail…"
 	var previous := _paint_preparation_message
 	_paint_preparation_message = message
 	if selection_loading: return
@@ -574,18 +632,33 @@ func _update_menu() -> void:
 	_sync_displacement_button()
 	var popup := menu.get_popup()
 	popup.set_item_checked(popup.get_item_index(4), displacement_previews)
+	popup.set_item_checked(popup.get_item_index(6), responsive_preview)
+	popup.set_item_disabled(popup.get_item_index(6), performance_preview)
+	popup.set_item_checked(popup.get_item_index(7), performance_preview)
+	popup.set_item_checked(popup.get_item_index(8), not performance_preview)
 	popup.set_item_disabled(popup.get_item_index(1), chosen.is_empty())
 	popup.set_item_disabled(popup.get_item_index(3), not _editable or chosen.is_empty())
 	for i in range(3): popup.set_item_checked(popup.get_item_index(10 + i), grid.mode == i)
+	for i in Sphere.SHAPE_NAMES.size(): popup.set_item_checked(popup.get_item_index(20 + i), grid.preview_shape == i)
+	for i in 2: popup.set_item_checked(popup.get_item_index(30 + i), (grid.preview_lights & (1 << i)) != 0)
+
+func _set_preview_options(shape: int, lights: int, persist := false) -> void:
+	grid.set_preview_options(shape, lights)
+	selected_preview.set_preview_options(grid.preview_shape, grid.preview_lights)
+	if editor: editor.preview.set_preview_options(grid.preview_shape, grid.preview_lights)
+	_update_menu()
+	if persist and _settings:
+		_settings.set_project_metadata("GDDraw", "material_preview_shape", grid.preview_shape)
+		_settings.set_project_metadata("GDDraw", "material_preview_lights", grid.preview_lights)
 
 func _sync_displacement_button() -> void:
 	if not displacement_button or not preview_mode: return
 	var source = chosen.get("source")
 	displacement_button.disabled = selection_loading or preview_mode.selected != 0 or not source or not source.has_image(&"heightmap")
 	displacement_button.set_pressed_no_signal(displacement_previews)
-	displacement_button.icon = preload("res://addons/GDDraw/icons/displacement/displacement_1.svg") if displacement_previews else preload("res://addons/GDDraw/icons/displacement/displacement_0.svg")
-	var hint := "Toggle displacement for material spheres and thumbnails. Preview only; does not change saved materials or the 3D viewport."
-	if preview_mode.selected != 0: hint = "Select Material Sphere to toggle displacement previews. " + hint
+	displacement_button.icon = preload("res://addons/GDDraw/icons/mountain/mountain_1.svg") if displacement_previews else preload("res://addons/GDDraw/icons/mountain/mountain_0.svg")
+	var hint := "Toggle displacement for material previews and thumbnails. Preview only; does not change saved materials or the 3D viewport."
+	if preview_mode.selected != 0: hint = "Select Material to toggle displacement previews. " + hint
 	elif not source or not source.has_image(&"heightmap"): hint = "A selected material with a height map is required. " + hint
 	displacement_button.tooltip_text = hint
 
@@ -599,7 +672,19 @@ func _set_displacement_previews(enabled: bool, save_preference := false) -> void
 		_settings.set_project_metadata("GDDraw", "material_displacement_previews", enabled)
 
 func _menu_action(id: int) -> void:
+	if id >= 20 and id <= 23:
+		_set_preview_options(id - 20, grid.preview_lights, true)
+		return
+	if id in [30, 31]:
+		_set_preview_options(grid.preview_shape, grid.preview_lights ^ (1 << (id - 30)), true)
+		return
 	match id:
+		7, 8: set_performance_preview(id == 7)
+		6:
+			responsive_preview = not responsive_preview
+			if _settings: _settings.set_project_metadata("GDDraw", "material_responsive_preview", responsive_preview)
+			responsive_preview_changed.emit()
+			_update_menu()
 		5: prepare_edges_requested.emit()
 		4: _set_displacement_previews(not displacement_previews, true)
 		0: rescan()
@@ -614,6 +699,13 @@ func _menu_action(id: int) -> void:
 			grid.set_mode(id - 10)
 			if _settings: _settings.set_project_metadata("GDDraw", "material_tile_size", grid.mode)
 			_update_menu()
+
+func set_performance_preview(enabled: bool) -> void:
+	if performance_preview == enabled: return
+	performance_preview = enabled
+	if _settings: _settings.set_project_metadata("GDDraw", "material_performance_preview", enabled)
+	painting_quality_changed.emit()
+	_update_menu()
 
 func _create_material(choice: Dictionary) -> void:
 	var target_folder := folder
@@ -631,10 +723,21 @@ func _create_material(choice: Dictionary) -> void:
 	, "Saving Material")
 
 func _save_copy() -> void:
-	if _save_task.busy(): return
+	if _save_task.busy() or _save_copy_waiting or chosen.is_empty(): return
 	var copy := chosen.duplicate()
 	copy["name"] = save_name.text.strip_edges()
 	var target_folder := folder
+	if copy.source.is_loading():
+		_save_copy_waiting = true
+		save_notice.text = "Finishing material detail before saving…"
+		while is_inside_tree() and save_dialog.visible and copy.source.is_loading(): await get_tree().process_frame
+		_save_copy_waiting = false
+		if not is_inside_tree() or not save_dialog.visible: return
+	if not copy.source.loading_error().is_empty():
+		save_notice.text = copy.source.loading_error()
+		return
+	if copy.source != copy.source.resolved_source(): copy["displacement"] = copy.source.get_displacement()
+	copy.source = copy.source.resolved_source()
 	_save_task.run(func(job): return Library.prepare_save(copy, target_folder, job), func(pending):
 		var result: Dictionary = Library.finish_save(pending) if pending.ok else pending
 		if not result.ok:
@@ -693,6 +796,9 @@ func _status(message: String) -> void:
 
 func _edit_material(choice: Dictionary) -> void:
 	if choice.is_empty(): return
+	if choice.get("source") and choice.source.is_loading():
+		_status("Wait for material detail to finish loading before editing.")
+		return
 	editor.open_material(choice, not _editing_layer and Asset.writable(choice.get("path", "")))
 
 func _context_requested(index: int, position: Vector2) -> void:

@@ -35,12 +35,12 @@ static func _copy_nodes(nodes: Array) -> Array:
 		copies.append(copy)
 	return copies
 
-static func prepare_surface(target, drafts: Array, initialize_channels: bool, job) -> Dictionary:
+static func prepare_surface(target, drafts: Array, initialize_channels: bool, job, compact := false, albedo_only := false, conversion: Dictionary = {}) -> Dictionary:
 	var timings := {}
 	var started := Time.get_ticks_usec()
-	var converted := not drafts.is_empty()
+	var converted := not drafts.is_empty() or not conversion.is_empty()
+	var first := conversion
 	if converted:
-		var first := {}
 		for draft in drafts:
 			if job.cancelled(): return Job.cancellation()
 			var resolved := Library.resolve_draft(draft, job)
@@ -60,26 +60,77 @@ static func prepare_surface(target, drafts: Array, initialize_channels: bool, jo
 	var channels := {}
 	if initialize_channels:
 		for channel in Payload.Source.CHANNELS:
+			if albedo_only and channel != &"albedo": continue
 			if not job.report("Preparing " + Payload.Source.channel_label(channel) + " preview...", 0.4 + 0.5 * Payload.Source.CHANNELS.find(channel) / Payload.Source.CHANNELS.size()): return Job.cancellation()
 			started = Time.get_ticks_usec()
-			var image := compose_channel(target, channel, job)
+			var image := compose_channel(target, channel, job, null, Rect2i(), compact)
 			if image == null: return Job.cancellation()
 			timings[str(channel) + "_ms"] = (Time.get_ticks_usec() - started) / 1000.0
 			channels[channel] = {"image": image}
 	if job.cancelled(): return Job.cancellation()
-	return {"ok": true, "target": target, "channels": channels, "converted": converted, "timings": timings}
+	var result := {"ok": true, "target": target, "channels": channels, "converted": converted, "timings": timings, "compact": compact}
+	if converted: result["conversion"] = first
+	if compact:
+		# Allocate the next stroke's empty layer off-thread, independently of the
+		# selected material. It belongs exclusively to this consumable preload.
+		var empty := Target.new()
+		empty.size = target.size
+		empty.material_preview.shared_cache = false
+		var payload = Payload.create_uniform(Payload.Source.create(), target.size, 0)
+		var id: String = empty.add_material_layer(payload)
+		if not id.is_empty():
+			result["empty_brush"] = {"node": empty.find_node(id), "workspace": payload.create_workspace()}
+	if job.cancelled(): return Job.cancellation()
+	return result
 
-static func prepare_brush(target, choice: Dictionary, placement: Dictionary, erase: bool, job) -> Dictionary:
+static func expand_surface(surface: Dictionary, job, keep_uniform_details := false) -> Dictionary:
+	var result := surface.duplicate()
+	result["channels"] = {}
+	for channel in surface.channels:
+		if job.cancelled(): return Job.cancellation()
+		var image: Image = surface.channels[channel].image
+		if image.get_size() != surface.target.size and not (keep_uniform_details and channel != &"albedo" and image.get_size() == Vector2i.ONE):
+			var expanded := Image.create_empty(surface.target.size.x, surface.target.size.y, false, image.get_format())
+			expanded.fill(image.get_pixel(0, 0))
+			image = expanded
+		result.channels[channel] = {"image": image}
+	result["compact"] = keep_uniform_details
+	return result
+
+static func prepare_brush(target, choice: Dictionary, placement: Dictionary, erase: bool, job, force_new := false, empty_brush: Dictionary = {}) -> Dictionary:
 	var started := Time.get_ticks_usec()
 	if not job.report("Preparing coverage…", 0.3): return Job.cancellation()
 	var node = target.get_selected_layer()
 	var tint_group = target.get_albedo_effect_ancestor(node.id)
-	var reuse: bool = tint_group == null and node.is_material_layer() and node.material_payload.get_source().get_fingerprint() == choice.source.get_fingerprint()
+	var reuse: bool = not force_new and tint_group == null and node.is_material_layer() and node.material_payload.get_source().get_fingerprint() == choice.source.get_fingerprint()
 	if reuse:
 		reuse = node.material_payload.uv_scale == placement.scale and node.material_payload.uv_offset == placement.offset and node.material_payload.repeat_texture == placement.repeat
-	if not reuse and not erase:
-		var mask := Image.create_empty(target.size.x, target.size.y, false, Image.FORMAT_R8)
-		var payload = Payload.create(choice.source, mask)
+	var workspace: Image
+	if not reuse and not erase and not empty_brush.is_empty():
+		var location: Dictionary = target.get_node_location(tint_group.id if tint_group else node.id)
+		var container: Array = target._get_child_container(location.parent_group_id)
+		if container == null or (not location.parent_group_id.is_empty() and target.is_node_effectively_locked(location.parent_group_id)):
+			return {"ok": false, "message": "Could not prepare the material layer."}
+		# This node already passed add_material_layer validation on the worker.
+		# Transfer ownership once; its zero coverage stays valid for any source.
+		node = empty_brush.node
+		workspace = empty_brush.workspace
+		empty_brush.clear()
+		# Large cache entries may retain only the validated coverage and workspace.
+		if node.image == null: node.image = Image.create_empty(target.size.x, target.size.y, false, Image.FORMAT_RGBA8)
+		if node.eraser_source == null: node.eraser_source = Image.create_empty(target.size.x, target.size.y, false, Image.FORMAT_RGBA8)
+		node.id = target._allocate_node_id("layer")
+		node.name = str(choice.name)
+		node.material_payload.replace_source(choice.source)
+		node.material_payload.name = node.name
+		node.material_payload.uv_scale = placement.scale
+		node.material_payload.uv_offset = placement.offset
+		node.material_payload.repeat_texture = placement.repeat
+		container.insert(clampi(location.index, 0, container.size()), node)
+		target.selected_layer_id = node.id
+		target._content_revision += 1
+	elif not reuse and not erase:
+		var payload = Payload.create_uniform(choice.source, target.size, 0)
 		payload.name = str(choice.name)
 		payload.uv_scale = placement.scale
 		payload.uv_offset = placement.offset
@@ -89,11 +140,11 @@ static func prepare_brush(target, choice: Dictionary, placement: Dictionary, era
 		if id.is_empty(): return {"ok": false, "message": "Could not prepare the material layer."}
 		node = target.find_node(id)
 	if not node.is_material_layer(): return {"ok": false, "message": "Select a Material layer to erase coverage."}
-	var workspace := Preview.workspace(node.material_payload.get_coverage_copy())
+	if workspace == null: workspace = node.material_payload.create_workspace()
 	if job.cancelled(): return Job.cancellation()
-	return {"ok": true, "target": target, "workspace": workspace, "changed_structure": not reuse and not erase, "timings": {"coverage_ms": (Time.get_ticks_usec() - started) / 1000.0}}
+	return {"ok": true, "target": target, "workspace": workspace, "new_layer": not reuse and not erase, "changed_structure": not reuse and not erase, "timings": {"coverage_ms": (Time.get_ticks_usec() - started) / 1000.0}}
 
-static func compose_channel(target, channel: StringName, job, baseline: Image = null, region := Rect2i()) -> Image:
+static func compose_channel(target, channel: StringName, job, baseline: Image = null, region := Rect2i(), compact := false) -> Image:
 	if job.cancelled(): return null
 	var format := Image.FORMAT_RGBA8
 	if channel in Payload.Source.SCALAR_CHANNELS: format = Image.FORMAT_RF if channel == &"heightmap" else Image.FORMAT_R8
@@ -115,6 +166,9 @@ static func compose_channel(target, channel: StringName, job, baseline: Image = 
 				miniature.channel_defaults = target.channel_defaults
 				miniature.material_preview.shared_cache = false
 				var pixel: Image = miniature.material_preview.composite(miniature, Rect2i(Vector2i.ZERO, Vector2i.ONE), channel)
+				if compact:
+					pixel.convert(format)
+					return pixel
 				image.fill(pixel.get_pixel(0, 0))
 				return image
 	for y in range(region.position.y, region.end.y, Preview.TILE):

@@ -2,12 +2,26 @@
 extends TextureRect
 ## One on-demand viewport for the material being edited, never one per tile.
 signal material_changed
+signal preview_options_changed(shape: int, lights: int)
+const SHAPE_NAMES := ["Sphere", "Box", "Plane", "Cylinder"]
+const SHAPE_ICONS := [
+	[preload("res://addons/GDDraw/icons/circle/circle_0.svg"), preload("res://addons/GDDraw/icons/circle/circle_1.svg")],
+	[preload("res://addons/GDDraw/icons/box/box_0.svg"), preload("res://addons/GDDraw/icons/box/box_1.svg")],
+	[preload("res://addons/GDDraw/icons/square/square_0.svg"), preload("res://addons/GDDraw/icons/square/square_1.svg")],
+	[preload("res://addons/GDDraw/icons/cylinder/cylinder_0.svg"), preload("res://addons/GDDraw/icons/cylinder/cylinder_1.svg")],
+]
+var preview_shape := 0
+var preview_lights := 1
+var _lights: Array[DirectionalLight3D] = []
+var _shape_buttons: Array[Button] = []
+var _light_buttons: Array[Button] = []
+static var _meshes := {}
 const Displacement := preload("res://addons/GDDraw/gddraw_material_displacement.gd")
 var displacement_enabled := false
 var displacement_amount := 0.2
 var displacement_midlevel := 1.0
-var _plain_mesh: SphereMesh
-var _dense_mesh: SphereMesh
+var _plain_mesh: Mesh
+var _dense_mesh: Mesh
 var _displaced_material: ShaderMaterial
 var _protected_mesh: Mesh
 var _preserve_edges := false
@@ -52,9 +66,17 @@ func _init() -> void:
 	world.environment.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	viewport.add_child(world)
 	var light := DirectionalLight3D.new()
-	light.rotation_degrees = Vector3(-35, -35, 0)
+	light.rotation_degrees = Vector3(-45, -30, 0)
 	light.light_energy = 1.6
 	viewport.add_child(light)
+	_lights.append(light)
+	var fill := DirectionalLight3D.new()
+	# Both lights illuminate the camera-facing surface, from opposite heights.
+	fill.rotation_degrees = Vector3(45, 30, 0)
+	fill.light_energy = 1.3
+	fill.visible = false
+	viewport.add_child(fill)
+	_lights.append(fill)
 	sphere = MeshInstance3D.new()
 	sphere.mesh = SphereMesh.new()
 	sphere.mesh.radius = 0.5
@@ -68,6 +90,129 @@ func _init() -> void:
 	viewport.add_child(camera)
 	visibility_changed.connect(_refresh)
 	resized.connect(_refresh)
+
+func add_preview_controls() -> void:
+	if not _shape_buttons.is_empty(): return
+	for side in 2:
+		var column := VBoxContainer.new()
+		add_child(column)
+		column.set_anchors_and_offsets_preset(Control.PRESET_TOP_LEFT if side == 0 else Control.PRESET_TOP_RIGHT)
+		column.position = Vector2(8, 8) if side == 0 else Vector2(-36, 8)
+		for index in (4 if side == 0 else 2):
+			var button := preload("res://addons/GDDraw/gddraw_material_zoom.gd").make_icon_button(SHAPE_ICONS[index][0] if side == 0 else preload("res://addons/GDDraw/icons/sun/sun_0.svg"), (SHAPE_NAMES[index] + " preview") if side == 0 else (["Top light", "Bottom light"][index]))
+			column.add_child(button)
+			button.toggle_mode = true
+			if side == 0:
+				_shape_buttons.append(button)
+				button.pressed.connect(func(): set_preview_options(index, preview_lights, true))
+			else:
+				_light_buttons.append(button)
+				button.pressed.connect(func(): set_preview_options(preview_shape, preview_lights ^ (1 << index), true))
+	set_preview_options(preview_shape, preview_lights)
+
+func set_preview_options(shape: int, lights: int, notify := false) -> void:
+	shape = clampi(shape, 0, 3)
+	lights = clampi(lights, 0, 3)
+	var changed_shape := preview_shape != shape
+	preview_shape = shape
+	preview_lights = lights
+	for i in _shape_buttons.size():
+		_shape_buttons[i].set_pressed_no_signal(i == shape)
+		_shape_buttons[i].icon = SHAPE_ICONS[i][1 if i == shape else 0]
+	for i in _light_buttons.size():
+		var enabled := (lights & (1 << i)) != 0
+		_light_buttons[i].set_pressed_no_signal(enabled)
+		_light_buttons[i].icon = preload("res://addons/GDDraw/icons/sun/sun_1.svg") if enabled else preload("res://addons/GDDraw/icons/sun/sun_0.svg")
+	for i in _lights.size(): _lights[i].visible = (lights & (1 << i)) != 0
+	if changed_shape:
+		_plain_mesh = _preview_mesh(false)
+		_dense_mesh = null
+		_protected_mesh = null
+		sphere.rotation_degrees = [Vector3.ZERO, Vector3(20, -30, 0), Vector3(55, 0, -15), Vector3(15, -20, 0)][shape]
+		_apply_displacement()
+	else: _refresh()
+	if notify: preview_options_changed.emit(shape, lights)
+
+func _preview_mesh(dense: bool) -> Mesh:
+	var key := "%d:%s" % [preview_shape, dense]
+	if _meshes.has(key): return _meshes[key]
+	var mesh: PrimitiveMesh
+	match preview_shape:
+		0:
+			var value := SphereMesh.new()
+			value.radius = 0.5
+			value.height = 1.0
+			value.radial_segments = 256 if dense else 64
+			value.rings = 128 if dense else 32
+			mesh = value
+		1:
+			var value := BoxMesh.new()
+			value.size = Vector3.ONE * 0.78
+			value.subdivide_width = 64 if dense else 0
+			value.subdivide_height = value.subdivide_width
+			value.subdivide_depth = value.subdivide_width
+			mesh = value
+		2:
+			var value := PlaneMesh.new()
+			value.size = Vector2.ONE * 1.1
+			value.subdivide_width = 128 if dense else 0
+			value.subdivide_depth = value.subdivide_width
+			mesh = value
+		3:
+			var value := CylinderMesh.new()
+			value.top_radius = 0.4
+			value.bottom_radius = 0.4
+			value.height = 0.9
+			value.radial_segments = 128 if dense else 64
+			value.rings = 128 if dense else 8
+			mesh = value
+	var result: Mesh = _refine_cylinder_caps(mesh) if dense and preview_shape == 3 else mesh
+	_meshes[key] = result
+	return result
+
+static func _refine_cylinder_caps(mesh: Mesh) -> Mesh:
+	# CylinderMesh rings subdivide only the wall. Split each cap's radial fan
+	# into 32 bands, retaining native UVs, tangents and winding for both caps.
+	var arrays := mesh.surface_get_arrays(0)
+	var positions: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+	var normals: PackedVector3Array = arrays[Mesh.ARRAY_NORMAL]
+	var uvs: PackedVector2Array = arrays[Mesh.ARRAY_TEX_UV]
+	var tangents: PackedFloat32Array = arrays[Mesh.ARRAY_TANGENT]
+	var input: PackedInt32Array = arrays[Mesh.ARRAY_INDEX]
+	var output := PackedInt32Array()
+	for triangle in range(0, input.size(), 3):
+		var ids := [input[triangle], input[triangle + 1], input[triangle + 2]]
+		if absf(normals[ids[0]].y) < 0.99:
+			output.append_array(PackedInt32Array(ids))
+			continue
+		var center := 0
+		for i in 3:
+			if Vector2(positions[ids[i]].x, positions[ids[i]].z).length_squared() < 0.000001: center = i
+		var c: int = ids[center]
+		var a: int = ids[(center + 1) % 3]
+		var b: int = ids[(center + 2) % 3]
+		var previous_a := c
+		var previous_b := c
+		for band in range(1, 33):
+			var next_a := positions.size()
+			var next_b := next_a + 1
+			for rim in [a, b]:
+				positions.append(positions[c].lerp(positions[rim], band / 32.0))
+				normals.append(normals[c])
+				uvs.append(uvs[c].lerp(uvs[rim], band / 32.0))
+				for component in 4: tangents.append(tangents[c * 4 + component])
+			output.append_array(PackedInt32Array([previous_a, next_a, next_b]))
+			if band > 1: output.append_array(PackedInt32Array([previous_a, next_b, previous_b]))
+			previous_a = next_a
+			previous_b = next_b
+	arrays[Mesh.ARRAY_VERTEX] = positions
+	arrays[Mesh.ARRAY_NORMAL] = normals
+	arrays[Mesh.ARRAY_TEX_UV] = uvs
+	arrays[Mesh.ARRAY_TANGENT] = tangents
+	arrays[Mesh.ARRAY_INDEX] = output
+	var result := ArrayMesh.new()
+	result.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
+	return result
 
 func show_material(material: StandardMaterial3D) -> void:
 	pending = material
@@ -100,11 +245,7 @@ func set_center_displacement(enabled: bool) -> void:
 func _apply_displacement() -> void:
 	if displacement_enabled and has_displacement_map() and displacement_amount > 0.0:
 		if not _dense_mesh:
-			_dense_mesh = SphereMesh.new()
-			_dense_mesh.radius = 0.5
-			_dense_mesh.height = 1.0
-			_dense_mesh.radial_segments = 256
-			_dense_mesh.rings = 128
+			_dense_mesh = _preview_mesh(true)
 		if not _displaced_material: _displaced_material = Displacement.create(pending)
 		_displaced_material.set_shader_parameter("amount", displacement_amount)
 		_displaced_material.set_shader_parameter("midlevel", displacement_midlevel)

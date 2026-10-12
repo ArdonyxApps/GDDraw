@@ -772,10 +772,10 @@ func _get_document_region(source: Image) -> Image:
 	return display.get_region(_document_rect)
 
 
-func set_display_compositor(compositor: Callable, region_compositor := Callable()) -> void:
+func set_display_compositor(compositor: Callable, region_compositor := Callable(), refresh := true) -> void:
 	_display_compositor = compositor if compositor.is_valid() else Callable()
 	_display_region_compositor = region_compositor if region_compositor.is_valid() else Callable()
-	_refresh_display_texture()
+	if refresh: _refresh_display_texture()
 	queue_redraw()
 
 
@@ -1002,6 +1002,9 @@ func _set_workspace_image(
 		else:
 			_texture = ImageTexture.create_from_image(prepared_display)
 	elif not keep_current_display:
+		# A target handoff can supply its texture without a cached CPU composite.
+		# Never refresh the new target into the previous object's shared texture.
+		if prepared_texture: _texture = prepared_texture
 		_refresh_display_texture()
 	_has_crop_preview = false
 	_crop_preview_rect = Rect2i()

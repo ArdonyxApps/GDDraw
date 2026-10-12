@@ -31,6 +31,8 @@ var normal_strength: SpinBox
 var height_depth: SpinBox
 var height_invert: CheckBox
 var scale_x: SpinBox
+var scale_link: Button
+var offset_link: Button
 var scale_y: SpinBox
 var offset_x: SpinBox
 var offset_y: SpinBox
@@ -94,9 +96,9 @@ func _init() -> void:
 	info_button = Button.new()
 	info_button.text = "ⓘ"
 	info_button.flat = true
-	info_button.custom_minimum_size = Vector2(28, 28)
+	info_button.custom_minimum_size = Vector2(20, 20)
 	info_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	info_button.add_theme_font_size_override("font_size", 24)
+	info_button.add_theme_font_size_override("font_size", 18)
 	info_button.add_theme_color_override("font_disabled_color", Color("#686868"))
 	info_button.add_theme_color_override("font_color", Color("#C4C4C4"))
 	info_button.add_theme_color_override("font_hover_color", Color("#F0F0F0"))
@@ -189,6 +191,7 @@ func _init() -> void:
 	repeat_button.toggled.connect(func(_value): _schedule())
 	mapping.add_child(repeat_button)
 	preview = Sphere.new()
+	preview.add_preview_controls()
 	preview.custom_minimum_size = Vector2(0, 180)
 	preview.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	displacement_controls = preload("res://addons/GDDraw/gddraw_displacement_controls.gd").new()
@@ -297,17 +300,15 @@ func reset_session() -> void:
 	scale_y.set_value_no_signal(1)
 	offset_x.set_value_no_signal(0)
 	offset_y.set_value_no_signal(0)
+	scale_link.button_pressed = true
+	offset_link.button_pressed = false
+	scale_link.rebase()
+	offset_link.rebase()
 	repeat_button.set_pressed_no_signal(true)
 	texture_size.set_original(Vector2i.ZERO)
 	texture_size.link.button_pressed = true
-	displacement_controls.toggle.set_pressed_no_signal(false)
-	displacement_controls.amount.set_value_no_signal(Library.Displacement.DEFAULT_AMOUNT)
-	displacement_controls.midlevel.set_value_no_signal(1)
-	displacement_controls.preserve_edges.set_pressed_no_signal(false)
-	displacement_controls.center_displacement.set_pressed_no_signal(false)
-	displacement_controls.edge_width.set_value_no_signal(3.0)
 	preview.show_material(null)
-	displacement_controls._changed()
+	displacement_controls.load_settings({})
 	zoom.set_zoom(1)
 	preview_status.text = "Preview"
 	edit_path = ""
@@ -425,17 +426,29 @@ func _exit_tree() -> void:
 
 func placement_pair(parent: Control, title_text: String, initial: float) -> Array[SpinBox]:
 	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 4)
 	parent.add_child(row)
 	var label := Label.new()
 	label.text = title_text
 	label.custom_minimum_size.x = 52
 	row.add_child(label)
 	var values: Array[SpinBox] = []
+	var link := preload("res://addons/GDDraw/gddraw_axis_link.gd").new()
 	for axis in ["X", "Y"]:
-		var field := spin(row, axis, -1000, 1000, 0.01, initial)
+		preload("res://addons/GDDraw/gddraw_axis_link.gd").add_axis_label(row, axis, link if axis == "Y" else null)
+		var field := SpinBox.new()
+		field.min_value = -1000
+		field.max_value = 1000
+		field.step = 0.01
+		field.value = initial
+		field.value_changed.connect(func(_value): _schedule())
+		row.add_child(field)
 		field.custom_minimum_size.x = 82
 		field.get_line_edit().add_theme_constant_override("minimum_character_width", 3)
 		values.append(field)
+	link.bind_axes(values[0], values[1], title_text == "Scale")
+	if title_text == "Scale": scale_link = link
+	else: offset_link = link
 	return values
 
 func spin(parent: Control, label: String, minimum: float, maximum: float, step_value: float, initial: float) -> SpinBox:
@@ -620,13 +633,7 @@ func _populate_import(result: Dictionary) -> void:
 	texture_size.restore_original()
 	var incoming: StandardMaterial3D = result.material
 	var displacement := Library.Displacement.settings(incoming)
-	displacement_controls.toggle.set_pressed_no_signal(not displacement.is_empty())
-	displacement_controls.amount.set_value_no_signal(displacement.get("amount", Library.Displacement.DEFAULT_AMOUNT))
-	displacement_controls.midlevel.set_value_no_signal(displacement.get("midlevel", 1.0))
-	displacement_controls.preserve_edges.set_pressed_no_signal(displacement.get("preserve_edges", false))
-	displacement_controls.center_displacement.set_pressed_no_signal(displacement.get("center_displacement", false))
-	displacement_controls.edge_width.set_value_no_signal(displacement.get("edge_width", 0.03) * 100.0)
-	displacement_controls._changed()
+	displacement_controls.load_settings(displacement)
 	if edit_path.is_empty(): title_edit.text = incoming.resource_name
 	color.color = incoming.albedo_color
 	roughness.set_value_no_signal(incoming.roughness)
@@ -652,6 +659,8 @@ func _populate_import(result: Dictionary) -> void:
 	scale_y.set_value_no_signal(incoming.uv1_scale.y)
 	offset_x.set_value_no_signal(incoming.uv1_offset.x)
 	offset_y.set_value_no_signal(incoming.uv1_offset.y)
+	scale_link.rebase()
+	offset_link.rebase()
 	repeat_button.set_pressed_no_signal(incoming.texture_repeat)
 	show_message(str(result.get("message", "Imported material settings.")), false)
 	_update_texture_size()

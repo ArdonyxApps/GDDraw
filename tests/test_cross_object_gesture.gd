@@ -4,9 +4,37 @@ const Dock := preload("res://addons/GDDraw/gddraw_dock.gd")
 const Discovery := preload("res://addons/GDDraw/gddraw_3d_layer_discovery.gd")
 const Canvas := preload("res://addons/GDDraw/gddraw_canvas.gd")
 
+class TestEditorSelection extends Object:
+	signal selection_changed
+	var nodes: Array[Node] = []
+	func clear() -> void: nodes.clear()
+	func add_node(node: Node) -> void:
+		if not nodes.has(node): nodes.append(node)
+	func get_selected_nodes() -> Array[Node]: return nodes.duplicate()
+
 class InputDock:
 	extends Dock
 	var scripted_hits: Array[Dictionary] = []
+	var preview_rebuilds := 0
+	var measure_history := false
+	var history_stages := {}
+	func _restore_layer_session(state: Dictionary) -> bool:
+		var started := Time.get_ticks_usec()
+		var result := super._restore_layer_session(state)
+		if measure_history: history_stages["restore_ms"] = (Time.get_ticks_usec() - started) / 1000.0
+		return result
+	func _refresh_material_3d_previews() -> void:
+		var started := Time.get_ticks_usec()
+		super._refresh_material_3d_previews()
+		if measure_history: history_stages["material_preview_ms"] = (Time.get_ticks_usec() - started) / 1000.0
+	func _sync_canvas_to_active_layer(preserve := false, fast := false) -> bool:
+		var started := Time.get_ticks_usec()
+		var result := super._sync_canvas_to_active_layer(preserve, fast)
+		if measure_history: history_stages["canvas_ms"] = (Time.get_ticks_usec() - started) / 1000.0
+		return result
+	func _sync_3d_paint_view(preserve_camera := false, texture_image: Image = null) -> void:
+		preview_rebuilds += 1
+		super._sync_3d_paint_view(preserve_camera, texture_image)
 	func _pick_3d_paint_uv(position: Vector2) -> Dictionary:
 		if not scripted_hits.is_empty():
 			return scripted_hits.pop_front()
@@ -25,10 +53,17 @@ func check(value: bool, label: String) -> void:
 		push_error(label)
 
 func _run() -> void:
-	if "--benchmark" in OS.get_cmdline_user_args():
+	if "--history-benchmark" in OS.get_cmdline_user_args():
+		await distinct_texture_undo(true)
+	elif "--benchmark" in OS.get_cmdline_user_args():
 		await exercise(false, 2048)
 		await exercise(false, 4096)
 	else:
+		await distinct_texture_undo()
+		await distinct_texture_undo(true)
+		await distinct_texture_undo(true, true)
+		await distinct_texture_undo(true, false, false)
+		await distinct_texture_undo(true, true, false)
 		await exercise(false)
 		await exercise(true)
 		await exercise(false, 32, true)
@@ -54,6 +89,154 @@ func texture(side: int) -> ImageTexture:
 	var image := Image.create_empty(side, side, false, Image.FORMAT_RGBA8)
 	image.fill(Color.BLACK)
 	return ImageTexture.create_from_image(image)
+
+func distinct_texture_undo(material_mode := false, start_second := false, second_stroke := true) -> void:
+	var source := Node3D.new()
+	root.add_child(source)
+	for color in [Color.RED, Color.BLUE]:
+		var side := (2048 if "--history-benchmark" in OS.get_cmdline_user_args() else 1024) if material_mode else 32
+		if "--history-4k" in OS.get_cmdline_user_args(): side = 4096
+		var image := Image.create_empty(side, side, false, Image.FORMAT_RGBA8)
+		image.fill(color)
+		var object := MeshInstance3D.new()
+		object.mesh = mesh(ImageTexture.create_from_image(image))
+		object.position.x = source.get_child_count() * 5
+		source.add_child(object)
+	var dock := InputDock.new()
+	root.add_child(dock)
+	await process_frame
+	dock._begin_3d_layer_session(Discovery.new().discover([source], Discovery.Scope.SELECTED_HIERARCHY), false, false)
+	dock._on_view_mode_selected(1)
+	await process_frame
+	var entries: Array = dock._texture_3d_layer_coordinator.get_preview_entries()
+	var a: Dictionary = entries[1 if start_second else 0]
+	var b: Dictionary = entries[0 if start_second else 1]
+	var editor_selection := TestEditorSelection.new()
+	var unrelated := Node3D.new()
+	root.add_child(unrelated)
+	editor_selection.add_node(unrelated)
+	dock._editor_selection = editor_selection
+	check(not dock._is_3d_scene_sync_enabled(), "scene selection starts unlinked")
+	dock._canvas.brush_size = 1
+	dock._canvas.pixel_perfect = true
+	dock._canvas.active_tool = Canvas.ToolMode.BRUSH
+	dock._canvas.brush_color = Color.WHITE
+	if material_mode: dock._material_panel._choose(0 if "--history-benchmark" in OS.get_cmdline_user_args() else 1)
+	dock._history.clear()
+	var before := {}
+	for target in dock._layer_session.paint_targets: before[target.target_id] = target.composite().get_data()
+	var accepted := dock._on_3d_paint_uv_started(hit(dock, a, Vector2(0.125, 0.125)))
+	var deadline := Time.get_ticks_msec() + 15000
+	while not accepted and Time.get_ticks_msec() < deadline:
+		await process_frame
+		accepted = dock._on_3d_paint_uv_started(hit(dock, a, Vector2(0.125, 0.125)))
+	check(accepted, "distinct texture stroke starts on body")
+	dock._on_3d_paint_uv_dragged(hit(dock, b, Vector2(0.625, 0.125)))
+	dock._on_3d_paint_uv_finished()
+	if material_mode and second_stroke:
+		for frame in range(10): await process_frame
+		for target in dock._layer_session.paint_targets: before[target.target_id] = target.composite().get_data()
+		accepted = dock._on_3d_paint_uv_started(hit(dock, a, Vector2(0.25, 0.25)))
+		deadline = Time.get_ticks_msec() + 15000
+		while not accepted and Time.get_ticks_msec() < deadline:
+			await process_frame
+			accepted = dock._on_3d_paint_uv_started(hit(dock, a, Vector2(0.25, 0.25)))
+		check(accepted, "second stroke starts on converted body")
+		dock._on_3d_paint_uv_dragged(hit(dock, b, Vector2(0.5, 0.125)))
+		dock._on_3d_paint_uv_finished()
+	var rebuilds := dock.preview_rebuilds
+	check(editor_selection.get_selected_nodes() == [unrelated], "painting across objects does not select them in an unlinked Godot scene")
+	var after := {}
+	for target in dock._layer_session.paint_targets: after[target.target_id] = target.composite().get_data()
+	var history_times := []
+	for redo in [false, true, false]:
+		dock.measure_history = true
+		dock.history_stages.clear()
+		var started := Time.get_ticks_usec()
+		if redo: dock._redo()
+		else: dock._undo()
+		history_times.append((Time.get_ticks_usec() - started) / 1000.0)
+		dock.measure_history = false
+		if "--history-benchmark" in OS.get_cmdline_user_args(): print("History stages: ", dock.history_stages)
+		if redo and material_mode and "--history-benchmark" not in OS.get_cmdline_user_args():
+			dock._material_refinement.set_process(false)
+			dock._undo()
+			dock._redo()
+			check(dock._material_refinement.busy(), "rapid history queues current details without blocking")
+			dock._material_refinement.set_process(true)
+		check(dock._layer_session.active_target_id == (b.target_id if redo else a.target_id), "history restores the recorded target even when it is not first in the hierarchy")
+		for frame in range(5): await process_frame
+		deadline = Time.get_ticks_msec() + 15000
+		while dock._material_refinement.busy() and Time.get_ticks_msec() < deadline: await process_frame
+		check(not dock._material_refinement.busy(), "pending refinement settles after history restoration")
+		for index in range(2):
+			var entry: Dictionary = entries[index]
+			var expected := Color.RED if index == 0 else Color.BLUE
+			check(dock._layer_session.get_target(entry.target_id).composite().get_pixel(16, 8) == expected, "history retains distinct source pixels %d redo=%s material=%s" % [index, redo, material_mode])
+			var preview := dock._get_3d_preview_mesh_for_entry(entry)
+			var material: StandardMaterial3D = dock._paint_3d_material if preview == dock._paint_3d_mesh else dock._paint_3d_context_material_by_target[dock._get_3d_preview_entry_id(entry)]
+			check(material.albedo_texture.get_image().get_pixel(16, 8) == expected, "history retains distinct preview texture %d redo=%s" % [index, redo])
+			var expected_pixels: PackedByteArray = after[entry.target_id] if redo else before[entry.target_id]
+			var target = dock._layer_session.get_target(entry.target_id)
+			check(target.composite().get_data() == expected_pixels, "history restores all painted pixels %d redo=%s" % [index, redo])
+			check(dock._paint_3d_target_display_cache[entry.target_id].get_data() == expected_pixels, "history restores cached display pixels %d redo=%s" % [index, redo])
+			if target.binding.get("material_surface", false):
+				var channels: Dictionary = dock._material_3d_channels[entry.target_id]
+				for channel in [&"roughness", &"metallic", &"normal", &"ao", &"heightmap"]:
+					for uv in [Vector2(0.125, 0.125), Vector2(0.625, 0.125), Vector2(0.25, 0.25), Vector2(0.5, 0.125)]:
+						var point := Vector2i(uv * Vector2(target.size))
+						var expected_map: Image = target.material_preview.composite(target, Rect2i(point, Vector2i.ONE), channel)
+						expected_map.convert(channels[channel].image.get_format())
+						check(channels[channel].image.get_pixelv(point).is_equal_approx(expected_map.get_pixel(0, 0)), "refined history matches restored " + str(channel))
+			# The headless dummy renderer retains initial texture bytes on update;
+			# actual GPU readback is required to catch residual visible strokes.
+			if DisplayServer.get_name() != "headless":
+				var preview_image := material.albedo_texture.get_image()
+				if preview_image.has_mipmaps(): preview_image.clear_mipmaps()
+				check(preview_image.get_data() == expected_pixels, "history restores all preview pixels %d redo=%s material=%s second=%s" % [index, redo, material_mode, second_stroke])
+		check(str(dock._paint_3d_mesh.get_meta("gddraw_target_id")) == dock._layer_session.active_target_id, "history aligns active preview and restored target")
+	check(dock.preview_rebuilds == rebuilds, "texture-only undo/redo reuses prepared mesh previews")
+	if material_mode: print("Two ", dock._layer_session.get_target(a.target_id).size.x, "px material targets: undo / redo / undo ms = ", history_times, "; mesh rebuilds = ", dock.preview_rebuilds - rebuilds)
+	# Re-enter both restored objects. Cached workspaces and cancelled strokes
+	# must not resurrect coverage from the undone gesture.
+	for entry: Dictionary in [b, a]:
+		check(dock._route_3d_hit_to_paint_target(hit(dock, entry, Vector2(0.375, 0.125))), "restored object remains selectable")
+		accepted = dock._on_3d_paint_uv_started(hit(dock, entry, Vector2(0.375, 0.125)))
+		deadline = Time.get_ticks_msec() + 15000
+		while not accepted and Time.get_ticks_msec() < deadline:
+			await process_frame
+			accepted = dock._on_3d_paint_uv_started(hit(dock, entry, Vector2(0.375, 0.125)))
+		check(accepted, "restored object accepts next stroke")
+		dock._resolve_3d_brush_gesture(true)
+		for frame in range(5): await process_frame
+		for restored: Dictionary in entries:
+			check(dock._layer_session.get_target(restored.target_id).composite().get_data() == before[restored.target_id], "cancel after undo keeps original coverage on every object")
+			if DisplayServer.get_name() != "headless":
+				var preview := dock._get_3d_preview_mesh_for_entry(restored)
+				var material: StandardMaterial3D = dock._paint_3d_material if preview == dock._paint_3d_mesh else dock._paint_3d_context_material_by_target[dock._get_3d_preview_entry_id(restored)]
+				var preview_image := material.albedo_texture.get_image()
+				if preview_image.has_mipmaps(): preview_image.clear_mipmaps()
+				check(preview_image.get_data() == before[restored.target_id], "cancel after undo cannot revive an old preview stroke")
+	# Automatic selection follows the link in both directions. Explicit
+	# Select in Scene actions remain separate from these pointer callbacks.
+	dock._route_3d_hit_to_paint_target(hit(dock, a, Vector2(0.2, 0.2)))
+	editor_selection.clear()
+	editor_selection.add_node(source.get_child(0 if start_second else 1))
+	dock._on_editor_selection_changed()
+	check(dock._layer_session.active_target_id == a.target_id, "unlinked Godot selection leaves GDDraw target alone")
+	dock._scene_hierarchy_sync_enabled = true
+	dock._on_editor_selection_changed()
+	check(dock._layer_session.active_target_id == b.target_id, "linked Godot selection updates GDDraw target")
+	editor_selection.clear()
+	editor_selection.add_node(unrelated)
+	dock._set_active_3d_binding(b.binding_key, true)
+	check(not editor_selection.get_selected_nodes().has(unrelated) and not editor_selection.get_selected_nodes().is_empty(), "linked GDDraw selection updates Godot selection")
+	dock._scene_hierarchy_sync_enabled = false
+	dock.free()
+	editor_selection.free()
+	unrelated.free()
+	source.free()
+	await process_frame
 
 func hit(dock, binding: Dictionary, uv: Vector2) -> Dictionary:
 	var preview: MeshInstance3D = dock._paint_3d_mesh

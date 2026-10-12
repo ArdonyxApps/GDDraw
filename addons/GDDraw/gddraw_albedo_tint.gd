@@ -29,6 +29,7 @@ static func apply(image: Image, tint: Color, opaque: bool, opaque_area: Variant 
 	if tint == Color.WHITE and not opaque: return
 	var opaque_all: bool = opaque and (opaque_area == null or opaque_area.encloses(Rect2i(Vector2i.ZERO, image.get_size())))
 	if tint == Color.WHITE and opaque_all:
+		if image.detect_alpha() == Image.ALPHA_NONE: return
 		image.convert(Image.FORMAT_RGB8)
 		image.convert(Image.FORMAT_RGBA8)
 		return

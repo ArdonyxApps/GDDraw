@@ -154,7 +154,7 @@ static func inspect_live_members(members: Array) -> Dictionary:
 	for member in members:
 		var session = member.get("session")
 		if not session or not session.target: return {"ok": false, "message": "The source binding is unavailable."}
-		live.append({"session": {"source_node": session.source_node, "material": session.target.get_material_for_slot(session.material_slot), "uv_vertices": session.uv_vertices}})
+		live.append({"session": {"source_node": session.source_node, "target": session.target, "material": session.target.get_material_for_slot(session.material_slot), "uv_vertices": session.uv_vertices}})
 	return Support.inspect_members(live)
 
 static func validate_target(target, members: Array) -> String:
@@ -173,6 +173,8 @@ static func validate_target(target, members: Array) -> String:
 	return ""
 
 static func write_textures(target, destination: String, members: Array, export_only := false, preview_cache: Dictionary = {}) -> Dictionary:
+	var loading := loading_message(target.nodes)
+	if not loading.is_empty(): return failure(loading)
 	var started := Time.get_ticks_usec()
 	var settings = target.binding.get("material_displacement", {})
 	if not settings is Dictionary or not Displacement.valid_settings(settings): return failure("Invalid saved displacement settings. Reopen the material before exporting.")
@@ -199,7 +201,10 @@ static func write_textures(target, destination: String, members: Array, export_o
 	for channel in CHANNELS:
 		var stage := Time.get_ticks_usec()
 		var image: Image
-		var cached: Image = preview_cache.get(channel, {}).get("image") if cache_matches else null
+		# Responsive painting commits coverage before the detail preview finishes.
+		# Its albedo is current, but deferred detail maps must be baked from artwork.
+		var channel_current: bool = cache_matches and (channel == &"albedo" or not preview_cache.get("deferred", false))
+		var cached: Image = preview_cache.get(channel, {}).get("image") if channel_current else null
 		var format := Image.FORMAT_RF if channel == &"heightmap" else (Image.FORMAT_R8 if channel in [&"roughness", &"metallic", &"ao"] else Image.FORMAT_RGBA8)
 		if cached and cached.get_size() == target.size and cached.get_format() == format and not cached.has_mipmaps():
 			# Export owns a snapshot; later strokes must not mutate pending pixels.
@@ -249,6 +254,19 @@ static func write_textures(target, destination: String, members: Array, export_o
 	var key := content_key(target)
 	timings.total_write_ms = (Time.get_ticks_usec() - started) / 1000.0
 	return {"status": "ok", "paths": paths, "images": images, "content_key": key, "written": written, "expected_hash": expected_hash, "updating": updating, "channel_receipts": receipts, "reused": reused, "timings": timings}
+
+static func loading_message(nodes: Array) -> String:
+	for node in nodes:
+		if node.is_material_layer() and not node.material_payload.loading_message().is_empty(): return node.material_payload.loading_message()
+		var nested := loading_message(node.children)
+		if not nested.is_empty(): return nested
+	return ""
+
+static func has_loading_sources(nodes: Array) -> bool:
+	for node in nodes:
+		if node.is_material_layer() and node.material_payload._source.is_loading(): return true
+		if has_loading_sources(node.children): return true
+	return false
 
 static func image_fingerprint(image: Image) -> String:
 	var hash := HashingContext.new()

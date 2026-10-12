@@ -22,7 +22,7 @@ var _row: HBoxContainer
 func _init() -> void:
 	add_theme_constant_override("separation", 0)
 	_row = HBoxContainer.new()
-	_row.add_theme_constant_override("separation", 8)
+	_row.add_theme_constant_override("separation", 4)
 	add_child(_row)
 	var label := Label.new()
 	label.text = "Texture Size:"
@@ -44,7 +44,7 @@ func _init() -> void:
 	add_child(_markers)
 	width = _dimension("X")
 	link = Button.new()
-	link.flat = true
+	preload("res://addons/GDDraw/gddraw_axis_link.gd").style_button(link)
 	link.toggle_mode = true
 	link.button_pressed = true
 	link.icon = LINKED
@@ -52,16 +52,13 @@ func _init() -> void:
 	link.toggled.connect(func(enabled):
 		if enabled and width.value > 0: _ratio = height.value / width.value
 		link.icon = LINKED if enabled else UNLINKED)
-	_row.add_child(link)
-	height = _dimension("Y")
+	height = _dimension("Y", link)
 	width.value_changed.connect(func(_value): _edit(true))
 	height.value_changed.connect(func(_value): _edit(false))
 	set_original(Vector2i.ZERO)
 
-func _dimension(axis: String) -> SpinBox:
-	var label := Label.new()
-	label.text = axis
-	_row.add_child(label)
+func _dimension(axis: String, axis_link: Button = null) -> SpinBox:
+	preload("res://addons/GDDraw/gddraw_axis_link.gd").add_axis_label(_row, axis, axis_link)
 	var field := SpinBox.new()
 	field.max_value = Library.Source.MAX_DIMENSION
 	field.step = 1

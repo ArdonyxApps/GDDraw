@@ -19,7 +19,8 @@ mono_crash.*.json
 /gddraw/
 
 # Local Godot development and test content
-/local_test/
+/local_test/*
+!/local_test/.gdignore
 /tests/*
 !/tests/test_cross_object_gesture.gd
 !/tests/test_panel_host.gd
@@ -42,6 +43,9 @@ mono_crash.*.json
 !/tests/test_mixed_paint_performance.gd
 !/tests/test_material_paint_prepare.gd
 !/tests/test_material_fill.gd
+!/tests/test_material_responsive.gd
+!/tests/test_material_scene_compatibility.gd
+!/tests/test_material_reorder.gd
 !/tests/test_material_ui.gd
 !/tests/test_material_import.gd
 !/tests/test_material_jobs.gd
@@ -67,3 +71,7 @@ mono_crash.*.json
 
 # Local release archives
 releases/*.zip
+
+!/tests/test_material_progressive.gd
+!/tests/test_material_quality.gd
+!/tests/test_material_crossing.gd

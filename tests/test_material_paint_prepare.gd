@@ -39,11 +39,17 @@ func overlapping_preparation() -> void:
 	while warmup._surface.is_empty() and Time.get_ticks_msec() < deadline: await process_frame
 	check(not warmup._surface.is_empty() and panel.selection_loading and panel.chosen.is_empty(), "surface completes while material is still loading")
 	check(warmup.prepared_result.is_empty() and warmup.busy(), "surface alone never enables an unprepared brush")
+	deadline = Time.get_ticks_msec() + 5000
+	while warmup.prepared_result.is_empty() and Time.get_ticks_msec() < deadline: await process_frame
+	check(warmup.prepared_result.get("provisional", false) and warmup.busy(), "blank brush allocation overlaps paused source loading without enabling painting")
+	var empty_workspace: Image = warmup.prepared_result.get("workspace")
 	check(target.get_content_revision() == revision and not target.binding.get("material_surface", false), "overlapping preparation leaves artwork untouched")
 	var baseline = warmup._surface.target
 	var generation: int = warmup._generation
 	panel.selection.set_process(true)
 	check(await wait_ready(dock), "source completion prepares the brush")
+	check(not warmup.prepared_result.get("provisional", false) and not warmup.busy(), "resolved source enables provisional brush")
+	check(warmup.prepared_result.workspace == empty_workspace, "source arrival reuses allocated empty brush")
 	check(warmup._generation == generation and warmup._surface.target == baseline, "source completion reuses the prepared baseline")
 	panel._choose(1)
 	check(await wait_ready(dock), "another material becomes ready")
@@ -93,12 +99,12 @@ func uniform_channel_parity() -> void:
 
 func wait_ready(dock) -> bool:
 	var deadline := Time.get_ticks_msec() + 60000
-	while dock._material_paint_warmup.prepared_result.is_empty() and Time.get_ticks_msec() < deadline:
+	while (dock._material_paint_warmup.prepared_result.is_empty() or dock._material_paint_warmup.prepared_result.get("provisional", false)) and Time.get_ticks_msec() < deadline:
 		if not dock._material_paint_warmup.error.is_empty():
 			check(false, dock._material_paint_warmup.error)
 			return false
 		await process_frame
-	return not dock._material_paint_warmup.prepared_result.is_empty()
+	return not dock._material_paint_warmup.prepared_result.is_empty() and not dock._material_paint_warmup.prepared_result.get("provisional", false)
 
 func exercise_preparation(side: int) -> void:
 	var source := MeshInstance3D.new()

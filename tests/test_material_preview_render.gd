@@ -95,7 +95,8 @@ func _run():
 	panel.editor.hide()
 	panel.hide()
 	await process_frame
-	check(panel.grid.cache.is_empty() and panel.editor._preview_textures.is_empty(), "hidden panels release preview textures")
+	check(not panel.grid.cache.is_empty() and panel.editor._preview_textures.is_empty(), "hidden library retains bounded thumbnails while importer releases working maps")
+	await preview_shapes(panel)
 	panel.queue_free()
 	tab_container.queue_free()
 	await process_frame
@@ -106,6 +107,53 @@ func _run():
 func capture(viewport: SubViewport) -> PackedByteArray:
 	for frame in range(3): await RenderingServer.frame_post_draw
 	return viewport.get_texture().get_image().get_data()
+
+func preview_shapes(panel) -> void:
+	panel.show()
+	panel._choose(0)
+	panel.settings_button.button_pressed = true
+	var preview = panel.selected_preview
+	var surface := StandardMaterial3D.new()
+	surface.albedo_color = Color(0.16, 0.42, 0.7)
+	preview.show_material(surface)
+	var shapes := {}
+	for shape in 4:
+		preview.set_preview_options(shape, 1)
+		shapes[Source.digest(await capture(preview.viewport))] = true
+		preview.viewport.get_texture().get_image().save_png("res://preview_shape_%d.png" % shape)
+	check(shapes.size() == 4, "all four preview objects produce distinct rendered geometry")
+	var lighting := {}
+	for lights in 4:
+		preview.set_preview_options(0, lights)
+		lighting[Source.digest(await capture(preview.viewport))] = true
+	check(lighting.size() == 4, "key and fill toggles produce distinct preview lighting")
+	var height := Image.create_empty(32, 32, false, Image.FORMAT_RF)
+	for y in 32:
+		for x in 32: height.set_pixel(x, y, Color(0.5 + 0.4 * sin(x * 0.5) * cos(y * 0.5), 0, 0))
+	surface.heightmap_enabled = true
+	surface.heightmap_texture = ImageTexture.create_from_image(height)
+	surface.heightmap_scale = 16
+	preview.show_material(surface)
+	preview.set_displacement(true, 0.12, 0.5)
+	for shape in 4:
+		preview.set_preview_options(shape, 1)
+		var displaced := Source.digest(await capture(preview.viewport))
+		var dense: Mesh = preview.sphere.mesh
+		check(dense.surface_get_arrays(0)[Mesh.ARRAY_VERTEX].size() < 100000, "preview displacement geometry stays bounded")
+		preview.set_displacement(false, 0.12, 0.5)
+		check(displaced != Source.digest(await capture(preview.viewport)), "displacement renders on preview shape %d" % shape)
+		preview.set_displacement(true, 0.12, 0.5)
+	preview.set_preview_options(1, 1, true)
+	await capture(preview.viewport)
+	panel.get_viewport().get_texture().get_image().save_png("res://preview_controls.png")
+	panel.settings_button.button_pressed = false
+	panel._menu_action(23)
+	var deadline := Time.get_ticks_msec() + 10000
+	while panel.grid.cache.size() < panel.grid.wanted.size() and Time.get_ticks_msec() < deadline: await process_frame
+	var cached: Dictionary = panel.grid.cache.duplicate()
+	panel.settings_button.button_pressed = true
+	panel.settings_button.button_pressed = false
+	check(panel.grid.cache == cached and panel.grid.pending.is_empty(), "rendered thumbnails survive a quick-settings round trip")
 
 func check_hover_render() -> void:
 	var viewport := SubViewport.new()

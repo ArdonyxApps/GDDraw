@@ -249,7 +249,7 @@ Normal conversion checks cancellation between batches of 65,536 pixels. Results
 from superseded requests cannot publish or enter the cache. Uncancellable resource
 loads are drained before starting the latest request.
 
-Resolved sources use an LRU cache capped at 256 MiB of decoded channel pixels and
+Resolved sources use an LRU cache capped at 1 GiB of decoded channel pixels and
 32 entries. The bound excludes sources retained by existing layers, the selected
 material, and transient conversion allocations. Oversized sources remain usable
 without caching. File size/mtime stamps include material dependencies and their
@@ -529,7 +529,7 @@ This retains the normal compositor's opacity/rounding behavior; mapped or varyin
 coverage falls back to the existing tile compositor. All output remains at the
 document's full resolution, including floating-point height.
 
-The library retains its 256 MiB strong LRU cache and adds at most 32 weak source
+The library now retains a 1 GiB strong LRU cache and at most 32 weak source
 references. If a layer or undo history still owns an evicted immutable source,
 selecting that material can reuse it without decoding/converting again. Weak
 metadata retains no pixel buffers. File/dependency changes and explicit refresh
@@ -570,3 +570,364 @@ cache reuse/eviction/reimport, uniform-channel parity with nested opacity and
 varying masks, and all 65,536 normal RG pairs at multiple strengths in OpenGL and
 DirectX conventions. Painting, fill, undo/redo and stale-result checks remain in
 the existing preparation and material suites.
+
+## Object preloading and responsive material preview
+
+Opening a 3D painting session now queues original surfaces of at least one
+megapixel for preparation, including while Color mode is selected. Shared
+texture targets are queued once. A single low-priority worker converts private
+snapshots; it does not create layers in the document, alter scene materials, or
+add history entries. Work is prioritized for the active target, and new preload
+work pauses during strokes. The material footer reports preparation progress.
+
+The compact queue retains CPU images, with uniform detail channels stored as one
+pixel, under a 512 MiB cache budget. The active object and one additional untouched
+object of up to 4096-square pixels advance to full brush preparation, including
+coverage allocation and staged GPU uploads, even before entering Material mode.
+This consumes their compact cache entries before later objects can evict them.
+The next object's completed result is adopted directly on crossing; this avoids
+expanding channels, building the layer and uploading six maps in the input callback.
+The footer shows `Preparing next object…` while that extra preparation is pending.
+
+Only one inactive object is fully readied. Its full CPU/GPU maps, private brush
+workspace and worker snapshots are additional to the compact 512 MiB cache and
+active target; a 4K standby can use substantial memory. Larger, evicted, edited,
+or different unprepared targets retain the foreground fallback. Thus this is
+bounded preparation ahead of use, not a guarantee of instant readiness for every
+object in a large hierarchy. New uploads and preparation pause during strokes.
+Color edits invalidate obsolete preparations without continually starting new
+material warmups during ordinary color painting.
+
+An unadopted empty brush layer can also change source/name/placement without
+reallocating its coverage or textures. Cold source loading overlaps speculative
+empty-layer preparation; the provisional brush cannot be used until the real
+source resolves. Choosing the original layer's material still reuses that layer
+through normal preparation, and erasing never uses the empty-layer shortcut.
+Selection debounce is 40 ms; resource decoding/conversion remains asynchronous.
+
+The Materials three-dot menu includes **Responsive painting preview**, enabled
+by default and saved per project. For brush/eraser strokes on large 3D targets,
+including their flat canvas in split view, albedo remains live at full resolution.
+Roughness, metallic, normal, AO and height retain their last completed state while
+dragging. After release, one background worker composites the accumulated dirty
+region, then uploads one detail map per frame while no stroke is active. This
+prototype does not reduce texture resolution or replace the material with a
+constant brush color. Small targets and Fill retain their existing preview paths.
+
+Coverage and undo commit independently of refinement. Another stroke can begin
+while detail is pending; its dirty region accumulates until the latest snapshot
+is published. Revision checks reject obsolete results after undo, edits or
+session changes. Refinement only replaces detail channels, preserving intervening
+color strokes. Export may reuse current albedo but rebakes deferred detail from
+the committed artwork. Fill likewise excludes deferred maps from its baseline.
+
+Layer tree refreshes also reuse resized UI icons and their tiny CPU marker images.
+This avoids repeated GPU readbacks that previously waited behind large painting
+uploads when a stroke committed. Artwork thumbnails still scan their content
+bounds, so release can remain noticeably slower than an individual drag update.
+
+In the native Godot 4.7 Compatibility synthetic 4096-square fixture (RX 9070 XT,
+96-pixel brush, six measured drag updates), the final comparison averaged 54 ms
+per drag-plus-preview update with full live detail and 18 ms with responsive
+preview. Release measured about 180 ms in both modes after icon reuse; earlier
+runs without icon reuse measured 594 ms/full and 268 ms/responsive. Runs vary,
+and these are CPU callback timings on a synthetic mesh, not Kaiju viewport FPS
+or end-to-end background refinement latency. Large uploads and cold material
+decoding remain potential pauses.
+
+`test_material_responsive.gd` checks bounded/non-mutating preloads, exact compact
+expansion, continuous cross-object strokes, pending/in-flight replacement,
+intervening color edits, undo/redo, split-view canvas painting, export and fill
+during pending refinement, and icon cache invalidation. The focused suite passes
+on Godot 4.4 and 4.7. Add `-- --responsive-benchmark` for the native 4K comparison.
+To compare manually, save work and restart the editor to initialize the new
+helpers, open the painting hierarchy, wait for preparation, then toggle
+**Materials > ⋮ > Responsive painting preview** between equivalent strokes.
+
+A subsequent native two-object 4K diagnostic measured first crossing at 344 ms
+with compact preloads alone and 61 ms with the completed standby. Selecting an
+already-loaded preset measured 1,421 ms when the active compact entry had been
+evicted, versus 48 ms after the full initial preparation. The latter moves work
+earlier and reuses the empty workspace; it is not a 48 ms cold texture-pack load.
+The fixture uses synthetic albedo-only originals and a 32-pixel brush on the same
+Godot 4.7 Compatibility/RX 9070 XT setup. Startup work and memory increase in
+exchange for reducing these first-use stalls.
+
+## Progressive material selection
+
+Material selection publishes an albedo-only source as soon as that channel has
+been read and converted. Painting can then start once the object/brush workspace
+is ready. A second low-priority conversion lane prepares normal, roughness,
+metallic, AO and floating-point height. GPU detail readbacks pause during a live
+stroke. Publication waits for strokes, fills and model-reading workers to finish.
+
+Pending strokes and their undo snapshots share a load ticket. The ticket resolves
+to the final immutable source, so early marks receive the completed detail even
+after switching materials, changing objects or undoing/redoing. Existing 3D
+albedo stays visible; affected objects refresh their other channels through the
+background refinement queue. No extra history entry is created.
+
+Batch exports, layered saves and Save Copy wait for pending authored sources.
+The archive/export/library writers also reject incomplete or failed sources.
+Changing a source file during preparation rejects that old pending result rather
+than silently saving temporary channel defaults. Such painted layers need their
+source replaced with the reimported material.
+
+The source cache is bounded to 1 GiB and 32 entries, evicting least recently used
+entries first. Four canonical six-channel 4K sources occupy approximately
+960 MiB (RGBA8 albedo/normal, R8 roughness/metallic/AO, RF height). Smaller maps
+allow more entries; larger maps allow fewer. Layers/history can still own sources
+outside this budget, and weak references permit reuse without another strong
+allocation. At most four progressive sources are pending at once; further choices
+use ordinary full preparation until a slot is available. Working images, loaded
+Godot resources, active/standby surfaces and undo data are additional memory.
+
+Native Godot 4.7 Compatibility/RX 9070 XT measurement using a synthetic six-channel
+4K material resource, with warm filesystem data:
+
+| Source preparation | Usable for painting | Full detail ready |
+|---|---:|---:|
+| Full preparation before selection | 3,003 ms | 3,003 ms |
+| Albedo-first selection | 514 ms | 3,479 ms |
+
+This measures source readiness, not unprepared-object setup or cold ZIP import.
+Godot still loads the material's resource dependencies before albedo readback;
+the change defers channel preparation rather than eliminating disk I/O. Total
+preparation is slightly longer because albedo participates in both stages, while
+time before painting is substantially shorter. Cached selections bypass both.
+
+`tests/test_material_progressive.gd` covers early painting on two objects,
+switching pending sources, exact channel completion on active/inactive targets,
+undo/redo, publication during strokes, save waiting, displacement in saved copies,
+reimport rejection, four-material hot switching and bounded progressive queues.
+Pass `--progressive-benchmark` after `--` to include the rendered 4K comparison.
+
+The progressive suite passes 94 assertions on Godot 4.4 and 4.7. Selection,
+responsive painting, preparation, cross-object gestures, fill, mixed painting,
+persistence, export, import, editing and save-performance regressions also pass.
+The older `test_material_tools.gd` still has five failures: three assertions reject
+normal/AO/height support and two compare legacy normal/height preview output.
+The same five fail with the committed source/library/layer implementations;
+they are not introduced by progressive loading.
+
+## Material preview shapes and retained thumbnails
+
+The Materials menu offers sphere, box, plane and cylinder previews alongside the
+tile-size choices, plus separate key/fill light toggles. The quick settings and
+import/edit previews expose the same preferences as side buttons. Choices persist
+per project and affect only preview rendering; saved materials and scene lighting
+are unchanged. Key lighting defaults on and fill defaults off, retaining the
+previous sphere lighting. Material/channel selection and bottom-right zoom remain
+independent of the shape/light controls.
+
+One shared thumbnail viewport renders requested tiles, with two pending requests
+at most. A 64-entry LRU retains owned 192 x 192 textures across hiding, reparenting,
+scrolling and quick-settings round trips. Shape/light/displacement variants share
+that limit (approximately 9 MiB of RGBA pixels, excluding rendering overhead).
+Returning to a cached variant requires no new render. Explicit refresh clears the
+cache; material/dependency edits invalidate all retained variants for that entry,
+including hidden entries. Hidden lists enqueue no new work, but retain completed
+in-flight thumbnails. This cache is separate from the 1 GiB painting-source cache.
+
+Preview meshes are reused and bounded to four plain/dense pairs. Dense primitives
+remain below 100,000 vertices each. Cylinder caps receive 32 radial subdivisions
+in addition to wall rings, preserving the native UVs and triangle winding so
+height maps can displace the cap interior. No scene object is subdivided by these
+controls. UI regression tests cover cache reuse, eviction, invalidation and saved
+preferences; native-render tests check distinct geometry, independent lights,
+displacement on all four shapes, and cached settings/list round trips.
+
+## Material undo and scene selection
+
+Automatic object selection follows Scene Sync in both directions. With the link
+off, GDDraw painting and target changes leave Godot's selection alone, and Godot
+selection changes do not reroute the active paint target. Explicit Select in
+Scene actions remain available independently of the automatic link.
+
+For restored material surfaces of at least one megapixel, responsive preview mode
+restores exact albedo immediately and schedules the remaining maps through the
+existing refinement worker. It reuses the restored albedo for the canvas instead
+of compositing it again. Full detail-map rebuilds avoid copying old map baselines
+that the worker would overwrite. Revision checks reject results superseded by
+another undo, redo or stroke. Export still bakes from restored artwork whenever
+preview details are pending.
+
+Godot 4.7 headless measurements on two synthetic 2048-square material targets:
+first undo fell from 2112 ms to 486 ms, with the subsequent redo/undo falling from
+1800/1850 ms to 328/338 ms. Synchronous detail preview work fell from roughly
+1.5 seconds to less than a millisecond; background completion is excluded from
+these foreground timings. Two 4096-square targets still took 1976/1468/1350 ms
+for undo/redo/undo after this change. Image compositing and history restoration
+remain synchronous and are the next cost to address at 4K.
+
+Reproduce with `tests/test_cross_object_gesture.gd -- --history-benchmark`, adding
+`--history-4k` for the larger case. The regular GPU run compares all preview
+pixels and restored detail samples in both crossing directions, including rapid
+history changes, object revisits and cancelled follow-up strokes. The headless
+dummy renderer does not reflect texture updates in readback, so visible-stroke
+regressions must also be run with a real renderer.
+
+## First stroke across an untouched object
+
+Compact surface preloads now also prepare an empty material layer and coverage
+workspace on the background worker, independently of the chosen brush. Crossing
+into a cached object consumes that private layer instead of copying the surface,
+allocating coverage, hashing it, and preparing its workspace during input. The
+existing same-material reuse and eraser paths remain unchanged.
+
+All retained brush images count toward the existing 512 MiB CPU preload budget.
+For a large entry, empty preview images are discarded first, then the workspace,
+then the optional brush itself, retaining the surface baseline when it fits.
+Missing empty buffers are allocated on adoption. The active and single standby
+warmups continue to own their separately prepared workspaces.
+
+Responsive crossings keep uniform detail maps at 1x1 until background refinement
+needs full-resolution maps. Textured channels retain their original detail. A
+synchronous edit expands compact maps over the whole target so pixels outside
+the edited region remain correct.
+
+In a three-object 2048-square headless benchmark, the first crossing into the
+compact third object fell from 52.7 ms to 19.5 ms; preparation within that callback
+fell from 33.9 ms to 1.2 ms. Native Godot 4.7 Compatibility rendering measured
+7.8 ms at 1024 square and 87.4 ms at 4096 square after the changes. These are
+synthetic callback timings, not end-to-end frame latency. At 4K, committing the
+departing object's coverage still took about 44 ms and remains a foreground cost.
+
+Run `tests/test_material_responsive.gd -- --cross-benchmark`, optionally with
+`--cross-4k`. The regular suite covers seeded/reused/erased layers, trimmed memory
+entries, exact synchronous fallback, cross-object refinement, cache eviction, and
+single-stroke undo. `test_cross_object_gesture.gd` separately checks rendered
+undo/redo across both object orders.
+
+## Material layer reordering
+
+Drag/drop, Move Up/Down, and moves into or out of groups share an albedo-first
+refresh for active 3D material targets of at least one megapixel when responsive
+preview is enabled. The canvas composites albedo once and shares its image and
+texture with the 3D preview. The existing refinement worker rebuilds the other
+five channels for the new stack order; newer moves or history operations reject
+superseded results. Other channels, small targets, missing preview caches, and
+responsive-preview opt-out retain the synchronous path. History recording is
+unchanged: profiling found its cost negligible compared with compositing.
+
+Preview publication and surface uploads pause during GUI dragging. CPU jobs can
+finish, but their completed textures wait until the drag ends. Pending detail
+continues to use the existing refining-preview message and export validation.
+
+The 2048-square headless reorder benchmark fell from 1245 ms to 185 ms. The
+layer-tree rebuild took about 2 ms; synchronous detail composites fell to zero.
+A native Compatibility-renderer run measured 46 ms for a 1024-square move.
+These timings cover the foreground operation, excluding background completion.
+
+Run `tests/test_material_reorder.gd`, with `-- --reorder-benchmark` for 2K.
+The suite checks exact channel output, rendered albedo, rapid move supersession,
+single/multi-row drops, group boundaries, locked/no-op actions, synchronous
+fallbacks, drag publication gating, and undo/redo.
+
+## Shared scene material preparation
+
+Scene painting normalizes inactive importer switches on a private material
+capture: black emission without an emission texture, and vertex-color tinting
+when every applicable vertex is white or the mesh has no color attribute.
+Authored emission and non-white vertex colors still require unsupported-feature
+feedback. Scene materials remain unchanged. Export validation uses the same
+geometry-aware normalization, and shared resources are decoded once per
+inspection rather than once for every object using them.
+
+Background preparation fingerprints each shared material once per process frame.
+Brush entry clears this short-lived cache so an immediate Inspector edit cannot
+adopt stale preparation. Unsupported surface failures retain their message and
+do not restart validation every frame; a changed material key permits retry.
+
+On the ship fixture, a sweep of 59 surface bindings sharing seven materials cost
+about 12.4 ms before caching. The first cached sweep cost 2.1 ms and subsequent
+sweeps within that frame about 0.04 ms. These are preparation-key measurements,
+not whole-frame or 4K texture preparation timings.
+
+`tests/test_material_scene_compatibility.gd` covers 33 objects sharing seven
+textures, actual material strokes on all seven targets, source-resource
+preservation, export validation, meaningful unsupported features, background
+failure feedback, and recovery after correcting an Inspector setting. A local
+rendered check also exercised the ship's real geometry and seven material
+settings using 64px placeholder maps to isolate compatibility from 4K I/O.
+
+## Performance and Quality painting previews
+
+The Materials menu has a Painting Preview section. Quality retains the existing
+appearance and is the default; Performance uses albedo with basic lighting.
+The choice is remembered per project. Library thumbnails and import previews
+are independent of the document's painting quality setting.
+
+Performance prepares, composites, and uploads only albedo, including initial
+object preloads, the active brush, standby objects, fills, history restores,
+and layer reordering. It does not schedule post-stroke detail refinement.
+Switching finishes the current stroke, cancels obsolete background work, and
+releases retained detail composites and GPU bindings. An in-flight fill finishes
+before the switch applies. Quality rebuilds details in the background while
+albedo remains visible; obsolete results cannot publish after another switch.
+Selecting a detail channel for inspection switches back to Quality.
+
+Original material sources and coverage remain intact in both modes. Initial
+source decoding still captures all authored maps for correct artwork and export;
+Performance avoids the additional per-target detail composites, not all source
+memory. Saving/export bakes missing channels at full resolution and can therefore
+take longer in Performance. Mode changes add no artwork history operations.
+
+`tests/test_material_quality.gd` checks cross-object strokes, undo/redo, color
+painting, reordering, fills, in-flight cancellation, preparation, and exact
+six-channel export in Performance and during Quality rebuilding. Native
+Compatibility-renderer checks measured CPU composite buffers at 32,768 bytes
+versus 122,880 bytes for two 64-square targets: a 73.3% reduction in this buffer
+category. The same formats use 64 MiB versus 240 MiB per 4K target. This excludes
+source maps, layers, coverage, history, worker snapshots, and GPU storage; it is
+not a claim of a 73% reduction in total editor RAM. The diagnostic
+`_material_preview_buffer_bytes()` counts unique retained CPU composite images
+without copying their pixels. Full-size ship testing remains a release check.
+
+## Material strokes crossing between objects
+
+Albedo-only painting still owns a material source, coverage mask, and disposable
+layer image. A Color stroke edits its existing raster buffer. Profiling found
+two additional costs at a material handoff: hashing all coverage pixels when
+committing the departing object, and reconstructing a destination whose prepared
+surface had been evicted. Disabling detail previews alone did not remove either.
+
+Coverage fingerprints now hash 256px tiles. A patch updates only affected tiles;
+the aggregate remains content-addressed, so rebuilding, erasing, saving/loading,
+and undoing to the same pixels produce the same fingerprint. Sparse workspace
+creation skips known-empty tiles. Uniform blank/full masks and validated payload
+copies avoid rediscovering or hashing their contents during layer creation.
+Full-coverage albedo images use the native source copy/sampling path directly.
+
+The preparation cache now drops disposable brush/preview buffers before evicting
+resolved source conversions. These smaller records stay inside the existing byte
+budget. Active/standby preparation can rebuild from them off-thread; crossing
+can adopt the same immutable source without another texture readback or decode.
+Where the old opaque albedo is provably unchanged (neutral tint), Performance
+mode shares that image and GPU texture through the first material conversion.
+Tinted/translucent cases retain the exact compositor. Already-enabled scene
+lighting no longer broadcasts another change to every preview material when a
+new object becomes paintable.
+
+Native Compatibility-renderer measurements on synthetic three-object fixtures:
+
+| 2K crossing case | Before | After |
+| --- | ---: | ---: |
+| Fully prepared destination | 21 ms | 11 ms |
+| Previously painted destination | 26 ms | 12 ms |
+| Destination under cache pressure | 217 ms after conversion eviction | 23 ms with conversion retained |
+
+A 4K cache-pressure crossing still cost about 83 ms, including full-size buffer
+allocation and coverage commit. A completely uncached 2K destination measured
+about 62 ms after removing redundant composition, versus 217 ms before. These
+are foreground timings, not a guarantee of hitch-free input or whole-scene RAM
+measurements. Sources exceeding the cache budget can still require conversion.
+
+`tests/test_material_crossing.gd` covers tile-boundary edits, immutable history,
+fingerprint reconstruction, uniform masks, bounded conversion retention, source
+ownership transfer, exact albedo, and cross-object undo/redo. Use
+`-- --cross-benchmark` for 2K and `-- --cross-4k` for 4K. The constrained fixture
+retains all three conversions in a budget that cannot fit one fully prepared
+surface. Material tint checks compare against each channel's actual format,
+including RGBA normals and float height, rather than incorrectly coercing all
+non-albedo channels to R8.

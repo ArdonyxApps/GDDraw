@@ -173,6 +173,7 @@ func material_gesture(shared: bool) -> void:
 	dock._history.clear()
 	var original_material: StandardMaterial3D = first.mesh.surface_get_material(0)
 	original_material.emission_enabled = true
+	original_material.emission = Color.WHITE
 	check(not dock._on_3d_paint_uv_started(hit(dock, a, uv_a)), "unsupported source cannot begin material gesture")
 	check(not dock._layer_session.get_target(a.target_id).binding.get("material_surface", false) and not dock._history.can_undo(), "rejected gesture changes no document data")
 	original_material.emission_enabled = false

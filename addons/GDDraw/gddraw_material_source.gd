@@ -17,6 +17,10 @@ var _images: Dictionary = {}
 var _fingerprint := ""
 var _displacement := {}
 
+func resolved_source(): return self
+func is_loading() -> bool: return false
+func loading_error() -> String: return ""
+
 
 static func create(albedo := Color.WHITE, roughness := 1.0, metallic := 0.0, images: Dictionary = {}, ao := 1.0, displacement: Dictionary = {}):
 	if not preload("res://addons/GDDraw/gddraw_material_displacement.gd").valid_settings(displacement): return null

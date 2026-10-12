@@ -10,6 +10,7 @@ const MAX_IMAGE_BYTES := 256 * 1024 * 1024
 static func encode(state: Dictionary, files: Dictionary) -> Dictionary:
 	var layer = Payload.from_state(state)
 	if not layer: return _error("Invalid material payload.")
+	if not layer.loading_message().is_empty(): return _error(layer.loading_message())
 	var source = layer.get_source()
 	var albedo: Color = source.get_value(&"albedo")
 	var recipe := {

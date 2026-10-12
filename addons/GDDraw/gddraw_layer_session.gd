@@ -305,7 +305,7 @@ func restore_state(state: Dictionary) -> bool:
 	for target in restored_targets:
 		if target.target_id == restored_active_id:
 			active_exists = true
-		break
+			break
 	if not active_exists:
 		restored_active_id = restored_targets[0].target_id
 	session_kind = str(state.get("session_kind", "2d"))

@@ -26,6 +26,11 @@ func _init() -> void:
 	reset.pressed.connect(func(): set_zoom(1.0))
 
 func add_icon_button(icon: Texture2D, tooltip: String) -> Button:
+	var button := make_icon_button(icon, tooltip)
+	add_child(button)
+	return button
+
+static func make_icon_button(icon: Texture2D, tooltip: String) -> Button:
 	var button := Button.new()
 	button.icon = icon
 	button.tooltip_text = tooltip
@@ -42,10 +47,9 @@ func add_icon_button(icon: Texture2D, tooltip: String) -> Button:
 	for state in ["normal", "hover", "pressed", "hover_pressed", "focus"]:
 		button.add_theme_color_override("icon_" + state + "_color", Color.WHITE)
 	button.add_theme_color_override("icon_disabled_color", Color(1, 1, 1, 0.35))
-	add_child(button)
 	return button
 
-func _style(color: Color) -> StyleBoxFlat:
+static func _style(color: Color) -> StyleBoxFlat:
 	var style := StyleBoxFlat.new()
 	style.bg_color = color
 	style.set_corner_radius_all(4)

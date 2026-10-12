@@ -7,6 +7,7 @@ const Prepare := preload("res://addons/GDDraw/gddraw_material_paint_prepare.gd")
 const Library := Prepare.Library
 const Job := Library.Job
 var key := ""
+var albedo_only := false
 var surface_key := ""
 var prepared_result := {}
 var error := ""
@@ -20,6 +21,7 @@ var _choice_generation := 0
 var _active_generation := -1
 var _active_choice_generation := -1
 var _brush_job := false
+var _provisional_job := false
 var _job: Job
 var _images := {}
 var _drafts: Array = []
@@ -31,7 +33,7 @@ var _timings := {}
 var _started := 0
 var _worker_started := 0
 
-func request_surface(next_key: String, target, materials: Array, initialize_channels: bool) -> void:
+func request_surface(next_key: String, target, materials: Array, initialize_channels: bool, compact := false) -> void:
 	if surface_key == next_key: return
 	cancel()
 	surface_key = next_key
@@ -42,30 +44,86 @@ func request_surface(next_key: String, target, materials: Array, initialize_chan
 		# job or upload to wait for; only the selected brush needs preparation.
 		_surface = {"ok": true, "target": target, "channels": {}, "converted": false, "timings": _timings.duplicate()}
 	else:
-		_pending = {"target": target, "materials": materials, "initialize": initialize_channels}
+		_pending = {"target": target, "materials": materials, "initialize": initialize_channels, "compact": compact, "albedo_only": albedo_only}
 		_due = Time.get_ticks_msec() + 75
 	message = "Preparing paint surface…"
 	changed.emit()
 
+func request_cached_surface(next_key: String, surface: Dictionary) -> void:
+	if surface.get("conversion_only", false):
+		cancel()
+		var input: Dictionary = surface.build.call()
+		if input.is_empty() or input.has("error"):
+			reject_surface(next_key, input.get("error", "The prepared surface changed."))
+			return
+		request_surface(next_key, input.target, [], true)
+		_pending["conversion"] = surface.conversion
+		return
+	cancel()
+	# The async brush path allocates its own reusable workspace; this seed is
+	# reserved for crossing into a compact preload during an active stroke.
+	surface.erase("empty_brush")
+	surface_key = next_key
+	_started = Time.get_ticks_usec()
+	_timings = {"readback_ms": 0.0, "upload_ms": 0.0}
+	_pending = {"prepared": surface}
+	_due = 0
+	message = "Preparing paint preview…"
+	changed.emit()
+
 func request_choice(next_key: String, choice: Dictionary, placement: Dictionary, erase: bool) -> void:
 	if key == next_key: return
+	# An unadopted new layer still has zero coverage. Changing its source does
+	# not change a single pixel, so keep the allocated workspace and GPU maps.
+	if not erase and prepared_result.get("new_layer", false) and not _reuse_original_layer(choice, placement):
+		_choice_generation += 1
+		key = next_key
+		_choice = {"choice": choice.duplicate(), "placement": placement.duplicate(), "erase": erase}
+		var node = prepared_result.target.get_selected_layer()
+		node.material_payload.replace_source(choice.source)
+		node.name = str(choice.name)
+		node.material_payload.name = str(choice.name)
+		node.material_payload.uv_scale = placement.scale
+		node.material_payload.uv_offset = placement.offset
+		node.material_payload.repeat_texture = placement.repeat
+		prepared_result.erase("provisional")
+		last_timings = {"reused_empty_workspace": true, "total_ms": 0.0}
+		changed.emit()
+		return
 	clear_choice()
 	key = next_key
 	_choice = {"choice": choice.duplicate(), "placement": placement.duplicate(), "erase": erase}
 	if not _surface.is_empty(): message = "Preparing coverage…"
 	changed.emit()
 
-func clear_choice() -> void:
+func _reuse_original_layer(choice: Dictionary, placement: Dictionary) -> bool:
+	var node = _surface.target.get_selected_layer()
+	return node != null and node.is_material_layer() and _surface.target.get_albedo_effect_ancestor(node.id) == null and node.material_payload.get_source().get_fingerprint() == choice.source.get_fingerprint() and node.material_payload.uv_scale == placement.scale and node.material_payload.uv_offset == placement.offset and node.material_payload.repeat_texture == placement.repeat
+
+func prepare_empty_brush() -> void:
+	if not _choice.is_empty() or not prepared_result.is_empty(): return
+	# Allocate a private empty layer while the source loader is still decoding.
+	# Force a new layer even if the existing surface happens to be matte white.
+	_choice = {"choice": {"source": Prepare.Payload.Source.create(), "name": "Material"}, "placement": {"scale": Vector2.ONE, "offset": Vector2.ZERO, "repeat": true}, "erase": false, "provisional": true}
+
+func clear_choice(keep_empty_workspace := false) -> void:
 	_choice_generation += 1
 	if _job and _brush_job: _job.cancel()
 	key = ""
 	_choice = {}
-	prepared_result = {}
+	if not keep_empty_workspace or not prepared_result.get("new_layer", false): prepared_result = {}
 	# Keep a surface failure visible; a brush failure belongs to its choice.
 	if not _surface.is_empty(): error = ""
 
 func busy() -> bool:
-	return not surface_key.is_empty() and prepared_result.is_empty() and error.is_empty()
+	return not surface_key.is_empty() and (prepared_result.is_empty() or prepared_result.get("provisional", false)) and error.is_empty()
+
+func reject_surface(next_key: String, reason: String) -> void:
+	if surface_key == next_key and error == reason: return
+	cancel()
+	surface_key = next_key
+	error = reason
+	changed.emit()
 
 func cancel() -> void:
 	_generation += 1
@@ -105,6 +163,7 @@ func _process(_delta: float) -> void:
 			changed.emit()
 			return
 		if _brush_job:
+			if _provisional_job: result["provisional"] = true
 			result["converted"] = _surface.converted
 			result.changed_structure = result.changed_structure or _surface.converted
 			result["channels"] = _surface.channels
@@ -116,6 +175,9 @@ func _process(_delta: float) -> void:
 			changed.emit()
 		else:
 			_timings["surface_worker_ms"] = (Time.get_ticks_usec() - _worker_started) / 1000.0
+			if result.get("compact", false):
+				_surface = result
+				return
 			_upload = result
 			_channels = result.channels.keys()
 			message = "Uploading paint preview…"
@@ -138,12 +200,22 @@ func _process(_delta: float) -> void:
 		var choice := _choice
 		var target = Prepare.snapshot(_surface.target)
 		_brush_job = true
+		_provisional_job = choice.get("provisional", false)
 		_active_generation = _generation
 		_active_choice_generation = _choice_generation
 		_job = Job.new()
-		if _job.start(func(job): return Prepare.prepare_brush(target, choice.choice, choice.placement, choice.erase, job)) != OK: _start_failed()
+		if _job.start(func(job): return Prepare.prepare_brush(target, choice.choice, choice.placement, choice.erase, job, choice.get("provisional", false))) != OK: _start_failed()
 		return
 	if _pending.is_empty() or Time.get_ticks_msec() < _due: return
+	if _pending.has("prepared"):
+		var surface: Dictionary = _pending.prepared
+		_pending = {}
+		_active_generation = _generation
+		_brush_job = false
+		_job = Job.new()
+		_worker_started = Time.get_ticks_usec()
+		if _job.start(func(job): return Prepare.expand_surface(surface, job)) != OK: _start_failed()
+		return
 	var materials: Array = _pending.materials
 	if _material_index < materials.size():
 		var material: StandardMaterial3D = materials[_material_index]
@@ -175,7 +247,7 @@ func _process(_delta: float) -> void:
 	_brush_job = false
 	_job = Job.new()
 	_worker_started = Time.get_ticks_usec()
-	if _job.start(func(job): return Prepare.prepare_surface(pending.target, drafts, pending.initialize, job)) != OK: _start_failed()
+	if _job.start(func(job): return Prepare.prepare_surface(pending.target, drafts, pending.initialize, job, pending.compact, pending.albedo_only, pending.get("conversion", {}))) != OK: _start_failed()
 
 func _start_failed() -> void:
 	_job = null

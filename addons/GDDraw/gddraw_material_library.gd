@@ -105,6 +105,8 @@ static func prepare_save(choice: Dictionary, folder: String, job = null) -> Dict
 		return _error("A material with that filename or folder already exists. Choose another name.")
 	var source = choice.get("source")
 	if not source or not source.is_valid(): return _error("Choose a valid material first.")
+	if source.is_loading(): return _error("Wait for material detail to finish loading before saving.")
+	if not source.loading_error().is_empty(): return _error(source.loading_error())
 	var displacement = choice.get("displacement", source.get_displacement())
 	if not displacement is Dictionary or not Displacement.valid_settings(displacement): return _error("Invalid displacement settings.")
 	if not displacement.is_empty() and not source.has_image(&"heightmap"): return _error("Displacement requires a height map.")

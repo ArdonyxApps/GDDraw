@@ -7,7 +7,13 @@ const Prepare := preload("res://addons/GDDraw/gddraw_material_paint_prepare.gd")
 const Library := Prepare.Library
 const Job := Library.Job
 var key := ""
-var albedo_only := false
+# Cold object crossings prepare albedo first; the refinement queue completes
+# detail after the retained stroke. Active/standby preloads prepare every map.
+var defer_detail_compositing := false
+var defer_detail_uploads := false
+var allow_gpu_work := true
+var debounce_msec := 75
+var job_priority := Job.Priority.FOREGROUND
 var surface_key := ""
 var prepared_result := {}
 var error := ""
@@ -44,8 +50,8 @@ func request_surface(next_key: String, target, materials: Array, initialize_chan
 		# job or upload to wait for; only the selected brush needs preparation.
 		_surface = {"ok": true, "target": target, "channels": {}, "converted": false, "timings": _timings.duplicate()}
 	else:
-		_pending = {"target": target, "materials": materials, "initialize": initialize_channels, "compact": compact, "albedo_only": albedo_only}
-		_due = Time.get_ticks_msec() + 75
+		_pending = {"target": target, "materials": materials, "initialize": initialize_channels, "compact": compact, "defer_details": defer_detail_compositing}
+		_due = Time.get_ticks_msec() + debounce_msec
 	message = "Preparing paint surface…"
 	changed.emit()
 
@@ -118,6 +124,18 @@ func clear_choice(keep_empty_workspace := false) -> void:
 func busy() -> bool:
 	return not surface_key.is_empty() and (prepared_result.is_empty() or prepared_result.get("provisional", false)) and error.is_empty()
 
+func activity() -> Dictionary:
+	if not busy(): return {"message": error, "busy": false, "progress": -1.0}
+	var caption := "Preparing material brush…" if _brush_job or not _surface.is_empty() else "Preparing paint surface…"
+	var progress := -1.0
+	if _job and _active_generation == _generation and (not _brush_job or _active_choice_generation == _choice_generation):
+		var state := _job.status()
+		caption += " " + str(state.message)
+		progress = float(state.value)
+	elif not message.is_empty():
+		caption = message
+	return {"message": caption, "busy": true, "progress": progress}
+
 func reject_surface(next_key: String, reason: String) -> void:
 	if surface_key == next_key and error == reason: return
 	cancel()
@@ -180,10 +198,12 @@ func _process(_delta: float) -> void:
 				return
 			_upload = result
 			_channels = result.channels.keys()
+			if defer_detail_uploads: _channels = _channels.filter(func(channel): return channel == &"albedo")
 			message = "Uploading paint preview…"
 		return
 	if not _upload.is_empty():
 		if not _channels.is_empty():
+			if not allow_gpu_work: return
 			var channel = _channels.pop_front()
 			var entry: Dictionary = _upload.channels[channel]
 			var started := Time.get_ticks_usec()
@@ -204,7 +224,7 @@ func _process(_delta: float) -> void:
 		_active_generation = _generation
 		_active_choice_generation = _choice_generation
 		_job = Job.new()
-		if _job.start(func(job): return Prepare.prepare_brush(target, choice.choice, choice.placement, choice.erase, job, choice.get("provisional", false))) != OK: _start_failed()
+		if _job.start(func(job): return Prepare.prepare_brush(target, choice.choice, choice.placement, choice.erase, job, choice.get("provisional", false)), job_priority, target.size.x * target.size.y * 16) != OK: _start_failed()
 		return
 	if _pending.is_empty() or Time.get_ticks_msec() < _due: return
 	if _pending.has("prepared"):
@@ -214,16 +234,19 @@ func _process(_delta: float) -> void:
 		_brush_job = false
 		_job = Job.new()
 		_worker_started = Time.get_ticks_usec()
-		if _job.start(func(job): return Prepare.expand_surface(surface, job)) != OK: _start_failed()
+		var keep_uniform := defer_detail_uploads
+		if _job.start(func(job): return Prepare.expand_surface(surface, job, keep_uniform), job_priority, surface.target.size.x * surface.target.size.y * 32) != OK: _start_failed()
 		return
 	var materials: Array = _pending.materials
 	if _material_index < materials.size():
 		var material: StandardMaterial3D = materials[_material_index]
 		if _images.is_empty() and _channels.is_empty():
 			for channel in Prepare.Payload.Source.CHANNELS:
-				if channel in [&"normal", &"ao", &"heightmap"] and not material.get(str(channel) + "_enabled"): continue
+				if channel in [&"normal", &"ao"] and not material.get(str(channel) + "_enabled"): continue
+				if channel == &"heightmap" and not Prepare.Payload.Source.HeightMap.has_height(material): continue
 				if material.get(str(channel) + "_texture"): _channels.append(channel)
 		if not _channels.is_empty():
+			if not allow_gpu_work: return
 			var channel = _channels.pop_front()
 			var started := Time.get_ticks_usec()
 			_images[channel] = material.get(str(channel) + "_texture").get_image()
@@ -247,7 +270,7 @@ func _process(_delta: float) -> void:
 	_brush_job = false
 	_job = Job.new()
 	_worker_started = Time.get_ticks_usec()
-	if _job.start(func(job): return Prepare.prepare_surface(pending.target, drafts, pending.initialize, job, pending.compact, pending.albedo_only, pending.get("conversion", {}))) != OK: _start_failed()
+	if _job.start(func(job): return Prepare.prepare_surface(pending.target, drafts, pending.initialize, job, pending.compact, pending.defer_details, pending.get("conversion", {})), job_priority, pending.target.size.x * pending.target.size.y * 32) != OK: _start_failed()
 
 func _start_failed() -> void:
 	_job = null

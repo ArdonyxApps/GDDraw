@@ -34,6 +34,19 @@ var environment: Environment
 var _camera: Camera3D
 var _checker_material: ShaderMaterial
 var zoom := 1.0
+var pan_offset := Vector2.ZERO
+
+func set_pan(value: Vector2) -> void:
+	pan_offset = value
+	_refresh()
+
+func _update_pan() -> void:
+	# TextureRect centers a square viewport inside the available preview area.
+	# Convert screen-pixel drags into camera offsets at the displayed image scale.
+	var display_height := maxf(1.0, minf(size.x, size.y))
+	var units_per_pixel := 2.0 * _camera.position.z * tan(deg_to_rad(_camera.fov) * 0.5) / display_height
+	_camera.h_offset = -pan_offset.x * units_per_pixel
+	_camera.v_offset = pan_offset.y * units_per_pixel
 
 func set_zoom(value: float) -> void:
 	zoom = clampf(value, 0.5, 4.0)
@@ -225,11 +238,18 @@ func show_material(material: StandardMaterial3D) -> void:
 	material_changed.emit()
 
 func has_displacement_map() -> bool:
-	return pending != null and pending.heightmap_enabled and pending.heightmap_texture != null
+	return Displacement.HeightMap.has_height(pending)
+
+func set_displacement_visible(visible_in_preview: bool) -> void:
+	# Library display preferences reveal authored displacement, never invent it.
+	# The material editor uses set_displacement directly for its unsaved draft.
+	var settings := Displacement.settings(pending)
+	var available: bool = not settings.is_empty() and pending != null and not pending.get_meta(Displacement.DISABLED, false)
+	set_displacement(visible_in_preview and available, settings.get("amount", 0.0), settings.get("midlevel", 1.0))
 
 func set_displacement(enabled: bool, amount: float, midlevel: float) -> void:
 	displacement_enabled = enabled
-	displacement_amount = clampf(amount, 0.0, 0.4)
+	displacement_amount = clampf(amount, 0.0, Displacement.ToolLimits.MAX_DISPLACEMENT)
 	displacement_midlevel = clampf(midlevel, 0.0, 1.0)
 	_apply_displacement()
 
@@ -301,4 +321,8 @@ void fragment() {
 	_checker_material.set_shader_parameter("checker_dark", dark)
 
 func _refresh() -> void:
+	_update_pan()
+	# Disabling the viewport retains its last frame. Detach it when clearing a
+	# material so a reopened dialog cannot display the previous session's pixels.
+	texture = viewport.get_texture() if pending else null
 	viewport.render_target_update_mode = SubViewport.UPDATE_ONCE if is_visible_in_tree() and pending else SubViewport.UPDATE_DISABLED

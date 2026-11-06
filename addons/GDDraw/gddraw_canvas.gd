@@ -2,6 +2,9 @@
 class_name GDDrawCanvasControl
 extends Control
 
+const StrokeCoverage := preload("res://addons/GDDraw/gddraw_stroke_coverage.gd")
+const ToolLimits := preload("res://addons/GDDraw/gddraw_tool_limits.gd")
+
 signal stroke_committed(previous_image: Image)
 signal drawing_gesture_finished()
 var prepare_drawing_layer: Callable
@@ -13,6 +16,11 @@ var material_strength := 1.0
 var material_fill_reference: Image
 var material_dirty_rect := Rect2i()
 var material_preview_dirty_rect := Rect2i()
+var material_dirty_tiles := {}
+var material_preview_dirty_tiles := {}
+var material_external_history := false
+var _stroke_uses_tiles := false
+var _stroke_start_tiles := {}
 var _wrapped_brush_key := ""
 var _wrapped_brush_samples := PackedVector2Array()
 var _wrapped_brush_coverage := PackedFloat64Array()
@@ -277,7 +285,9 @@ var background_color := Color.WHITE:
 			_refresh_shape_preview_image()
 		_update_text_layer_preview()
 		queue_redraw()
-var brush_size := 12
+var brush_size := 12:
+	set(value):
+		brush_size = clampi(value, 1, ToolLimits.MAX_BRUSH_SIZE)
 var alpha_lock := false:
 	set(value):
 		alpha_lock = value
@@ -377,7 +387,7 @@ var shape_origin_mode := ShapeOriginMode.CORNER_TO_CORNER:
 		queue_redraw()
 var text_font_size := 16:
 	set(value):
-		text_font_size = clampi(value, 1, 512)
+		text_font_size = clampi(value, 1, ToolLimits.MAX_TEXT_SIZE)
 		_refresh_text_layout()
 var text_font: Font:
 	set(value):
@@ -411,7 +421,7 @@ var active_tool := ToolMode.BRUSH:
 		if active_tool != ToolMode.BRUSH and active_tool != ToolMode.ERASER:
 			_is_drawing = false
 			_stroke_start_image = null
-			_stroke_coverage = PackedFloat32Array()
+			_stroke_coverage = StrokeCoverage.new()
 		if not _is_shape_tool():
 			_is_shape_previewing = false
 			_use_lightweight_shape_preview = false
@@ -534,7 +544,7 @@ var _last_pixel := Vector2i.ZERO
 var _last_pan_position := Vector2.ZERO
 var _pan_offset := Vector2.ZERO
 var _stroke_start_image: Image
-var _stroke_coverage := PackedFloat32Array()
+var _stroke_coverage := StrokeCoverage.new()
 var _has_preview := false
 var _preview_position := Vector2.ZERO
 var _is_shape_previewing := false
@@ -1151,7 +1161,8 @@ func begin_uv_triangle_stroke(uv: Vector2, triangle_uvs: PackedVector2Array, ori
 	_begin_live_stroke_state()
 	# Native layer bounds can be smaller than the editable document workspace.
 	# In that case raster coverage needs a workspace-sized baseline of its own.
-	_stroke_start_image = original_image if original_image and original_image.get_size() == _image.get_size() else get_image_copy()
+	_stroke_uses_tiles = material_coverage_mode and material_external_history
+	_stroke_start_image = null if _stroke_uses_tiles else (original_image if original_image and original_image.get_size() == _image.get_size() else get_image_copy())
 	_begin_stroke_coverage()
 	_last_pixel = pixel
 	_stamp_uv_3d(_last_pixel, triangle_uvs)
@@ -1191,12 +1202,16 @@ func suspend_uv_triangle_stroke() -> Dictionary:
 	_flush_live_composite_refresh()
 	var state := {
 		"start_image": _stroke_start_image,
+		"start_tiles": _stroke_start_tiles,
+		"uses_tiles": _stroke_uses_tiles,
 		"coverage": _stroke_coverage,
 		"changed": _stroke_has_changes,
 	}
 	_is_drawing = false
 	_stroke_start_image = null
-	_stroke_coverage = PackedFloat32Array()
+	_stroke_start_tiles = {}
+	_stroke_uses_tiles = false
+	_stroke_coverage = StrokeCoverage.new()
 	_stroke_has_changes = false
 	_uv_stroke_repeat = false
 	return state
@@ -1208,10 +1223,11 @@ func resume_uv_triangle_stroke(state: Dictionary, uv: Vector2, triangle_uvs: Pac
 		return
 	_begin_live_stroke_state()
 	_stroke_start_image = state["start_image"]
+	_stroke_start_tiles = state.get("start_tiles", {})
+	_stroke_uses_tiles = state.get("uses_tiles", false)
 	_stroke_coverage = state["coverage"]
 	_stroke_has_changes = bool(state["changed"])
-	# Release the transferred packed array before stamping to avoid a full-size
-	# copy-on-write allocation on every return to an earlier target.
+	# Transfer exclusive ownership of the sparse accumulator back to the canvas.
 	state.clear()
 	continue_uv_triangle_stroke(uv, triangle_uvs, false, repeat_texture)
 
@@ -4062,6 +4078,8 @@ func _emit_hover_at_mouse() -> void:
 
 func _begin_live_stroke_state() -> void:
 	_is_drawing = true
+	_stroke_start_tiles = {}
+	_stroke_uses_tiles = false
 	_stroke_has_changes = false
 	_live_composite_dirty_tiles.clear()
 	_live_composite_refresh_pending = false
@@ -4106,7 +4124,9 @@ func _end_stroke() -> void:
 			stroke_committed.emit(_stroke_start_image)
 		_stroke_start_image = null
 	_stroke_has_changes = false
-	_stroke_coverage = PackedFloat32Array()
+	_stroke_coverage = StrokeCoverage.new()
+	_stroke_start_tiles = {}
+	_stroke_uses_tiles = false
 	drawing_gesture_finished.emit()
 	queue_redraw()
 
@@ -4116,12 +4136,20 @@ func _cancel_stroke() -> void:
 		return
 	_is_drawing = false
 	_uv_stroke_repeat = false
+	if _stroke_uses_tiles:
+		for tile in _stroke_start_tiles:
+			var patch: Image = _stroke_start_tiles[tile]
+			_image.blit_rect(patch, Rect2i(Vector2i.ZERO, patch.get_size()), tile * 128)
+		_refresh_display_texture()
+		image_changed.emit(_image)
+	_stroke_start_tiles = {}
+	_stroke_uses_tiles = false
 	if _stroke_start_image:
 		_image = _stroke_start_image.duplicate()
 		_refresh_display_texture()
 		_stroke_start_image = null
-		_stroke_coverage = PackedFloat32Array()
 		image_changed.emit(_image)
+	_stroke_coverage = StrokeCoverage.new()
 	_stroke_has_changes = false
 	_live_composite_dirty_tiles.clear()
 	_live_composite_refresh_pending = false
@@ -4422,7 +4450,7 @@ func _commit_current_shape() -> bool:
 	if not _raster_active_shape():
 		_is_drawing = false
 		_stroke_start_image = null
-		_stroke_coverage = PackedFloat32Array()
+		_stroke_coverage = StrokeCoverage.new()
 		_surface_shape_previewing = false
 		_surface_shape_endpoint_valid = false
 		_surface_shape_scaled_preview_only = false
@@ -4439,7 +4467,7 @@ func _commit_current_shape() -> bool:
 		_flush_live_composite_refresh()
 	_is_drawing = false
 	_stroke_start_image = null
-	_stroke_coverage = PackedFloat32Array()
+	_stroke_coverage = StrokeCoverage.new()
 	_surface_shape_previewing = false
 	_surface_shape_endpoint_valid = false
 	_surface_shape_scaled_preview_only = false
@@ -6432,24 +6460,23 @@ func _can_paint_pixel(pixel: Vector2i) -> bool:
 
 func _paint_pixel(x: int, y: int, color: Color, coverage: float, erase := false) -> bool:
 	var coverage_index := y * _image.get_width() + x
+	var effective_coverage := clampf(coverage, 0.0, 1.0)
+	var track_coverage := _is_drawing and not stroke_overlap_enabled and (_stroke_start_image != null or _stroke_uses_tiles or _is_shape_preview_rasterizing) and coverage_index >= 0 and coverage_index < _stroke_coverage.size()
 	# Most overlapping brush stamps revisit already covered pixels. Avoid the
 	# native pixel read and color work when this sample cannot change the stroke.
-	if _is_drawing and not stroke_overlap_enabled and _stroke_start_image and not _is_shape_preview_rasterizing:
-		if coverage_index >= 0 and coverage_index < _stroke_coverage.size() and clampf(coverage, 0.0, 1.0) <= _stroke_coverage[coverage_index]: return false
+	if track_coverage and effective_coverage <= _stroke_coverage.read(coverage_index): return false
 	var current: Color = _image.get_pixel(x, y)
 	if _is_shape_preview_rasterizing and not _shape_preview_original_pixels.has(coverage_index):
 		_shape_preview_original_pixels[coverage_index] = current
 	var base := current
-	var effective_coverage := clampf(coverage, 0.0, 1.0)
-	if _is_drawing and not stroke_overlap_enabled and (_stroke_start_image or _is_shape_preview_rasterizing):
-		if coverage_index >= 0 and coverage_index < _stroke_coverage.size():
-			if effective_coverage <= _stroke_coverage[coverage_index]:
-				return false
-			_stroke_coverage[coverage_index] = effective_coverage
-			if _is_shape_preview_rasterizing:
-				base = _shape_preview_original_pixels[coverage_index]
-			else:
-				base = _stroke_start_image.get_pixel(x, y)
+	if track_coverage:
+		_stroke_coverage.write(coverage_index, effective_coverage)
+		if _is_shape_preview_rasterizing:
+			base = _shape_preview_original_pixels[coverage_index]
+		elif _stroke_uses_tiles:
+			base = _remember_stroke_tile(x, y).get_pixel(x % 128, y % 128)
+		else:
+			base = _stroke_start_image.get_pixel(x, y)
 	if effective_coverage <= 0.0:
 		return false
 
@@ -6507,14 +6534,26 @@ func _paint_pixel(x: int, y: int, color: Color, coverage: float, erase := false)
 		result = _round_color_for_rgba8_storage(result)
 	if result.to_rgba32() == current.to_rgba32():
 		return false
+	if _stroke_uses_tiles: _remember_stroke_tile(x, y)
 	_image.set_pixel(x, y, result)
 	if material_coverage_mode:
 		var pixel_rect := Rect2i(x, y, 1, 1)
 		material_dirty_rect = material_dirty_rect.merge(pixel_rect) if material_dirty_rect.has_area() else pixel_rect
 		material_preview_dirty_rect = material_preview_dirty_rect.merge(pixel_rect) if material_preview_dirty_rect.has_area() else pixel_rect
+		var tile := Vector2i(x, y) / preload("res://addons/GDDraw/gddraw_dirty_regions.gd").TILE
+		material_dirty_tiles[tile] = true
+		material_preview_dirty_tiles[tile] = true
 	_stroke_has_changes = true
 	_mark_live_composite_pixel_dirty(Vector2i(x, y))
 	return true
+
+
+func _remember_stroke_tile(x: int, y: int) -> Image:
+	var tile := Vector2i(x, y) / 128
+	if not _stroke_start_tiles.has(tile):
+		var area := Rect2i(tile * 128, Vector2i(128, 128)).intersection(Rect2i(Vector2i.ZERO, _image.get_size()))
+		_stroke_start_tiles[tile] = _image.get_region(area)
+	return _stroke_start_tiles[tile]
 
 
 func _round_color_for_rgba8_storage(color: Color) -> Color:
@@ -6531,7 +6570,7 @@ func _round_color_for_rgba8_storage(color: Color) -> Color:
 
 
 func _begin_stroke_coverage() -> void:
-	_stroke_coverage = PackedFloat32Array()
+	_stroke_coverage = StrokeCoverage.new()
 	if stroke_overlap_enabled:
 		return
 	_stroke_coverage.resize(_image.get_width() * _image.get_height())

@@ -40,12 +40,14 @@ static func content_key(target) -> String:
 	var id: int = target.get_instance_id()
 	var revision_parts := PackedStringArray([str(target.get_content_revision()), str(target.size), JSON.stringify(target.channel_defaults)])
 	revision_parts.append(JSON.stringify(displacement_settings(target)))
+	revision_parts.append(JSON.stringify([displacement_disabled(target), authored_displacement_settings(target)]))
 	_append_revision(revision_parts, target.nodes)
 	var revision := "|".join(revision_parts)
 	var cached: Dictionary = _content_keys.get(id, {})
 	if cached.get("target") and cached.target.get_ref() == target and cached.get("revision") == revision: return cached.key
 	var parts := PackedStringArray(["height:float32", str(target.size), JSON.stringify(target.channel_defaults)])
 	var displacement := displacement_settings(target)
+	if displacement_disabled(target): parts.append("displacement_disabled:" + JSON.stringify(authored_displacement_settings(target)))
 	if not displacement.is_empty():
 		parts.append(JSON.stringify(displacement))
 		parts.append("displacement_shader:" + str(Displacement.CURRENT_VERSION))
@@ -173,6 +175,12 @@ static func validate_target(target, members: Array) -> String:
 	return ""
 
 static func write_textures(target, destination: String, members: Array, export_only := false, preview_cache: Dictionary = {}) -> Dictionary:
+	var prepared := prepare_write(target, destination, members, export_only, preview_cache)
+	return write_prepared(prepared) if prepared.status == "ok" else prepared
+
+## Main-thread scene validation and ownership boundary. No scene objects cross
+## into the writer; content identity belongs to the live target, not its copy.
+static func prepare_write(target, destination: String, members: Array, export_only := false, preview_cache: Dictionary = {}) -> Dictionary:
 	var loading := loading_message(target.nodes)
 	if not loading.is_empty(): return failure(loading)
 	var started := Time.get_ticks_usec()
@@ -184,34 +192,49 @@ static func write_textures(target, destination: String, members: Array, export_o
 	var timings := {"validation_ms": (Time.get_ticks_usec() - started) / 1000.0, "prepare_ms": 0.0, "compare_ms": 0.0, "write_ms": 0.0, "cached_channels": 0, "written_channels": 0, "reused_channels": 0}
 	var paths := output_paths(destination)
 	var updating := is_update(target, destination)
-	var previous: Dictionary = target.binding.get("material_export", {}) if updating else {}
+	var previous: Dictionary = target.binding.get("material_export", {}).duplicate(true) if updating else {}
 	var expected_hash: String = target.binding.material_export.material_sha256 if updating else ""
 	if updating:
 		var version := Crypto.new().generate_random_bytes(16).hex_encode()
 		var directory: String = paths.albedo.get_base_dir().path_join("revision_" + version)
 		if DirAccess.dir_exists_absolute(directory): return failure("The texture revision folder already exists. Try saving again.")
 		for channel in CHANNELS: paths[channel] = directory.path_join(str(channel) + preload("res://addons/GDDraw/gddraw_height_map.gd").extension(channel))
+	var cached := {}
+	var cache_matches: bool = not preview_cache.get("live", false) and preview_cache.get("key", "") == preview_key(target)
+	for channel in CHANNELS:
+		var current: bool = cache_matches and (channel == &"albedo" or not preview_cache.get("deferred", false))
+		var image: Image = preview_cache.get(channel, {}).get("image") if current else null
+		var format := Image.FORMAT_RF if channel == &"heightmap" else (Image.FORMAT_R8 if channel in [&"roughness", &"metallic", &"ao"] else Image.FORMAT_RGBA8)
+		if image and image.get_size() == target.size and image.get_format() == format and not image.has_mipmaps(): cached[channel] = image.duplicate()
+	var snapshot = preload("res://addons/GDDraw/gddraw_material_paint_prepare.gd").snapshot(target, false, true) if cached.size() < CHANNELS.size() else null
+	return {"status": "ok", "target": snapshot, "size": target.size, "cached": cached, "paths": paths, "previous": previous, "updating": updating, "expected_hash": expected_hash, "content_key": content_key(target), "timings": timings}
+
+## CPU images, hashes, encoding and file writes only. Import and publication
+## remain with finish() on the main thread, which revalidates the live scene.
+static func write_prepared(prepared: Dictionary, job = null) -> Dictionary:
+	var started := Time.get_ticks_usec()
+	var paths: Dictionary = prepared.paths.duplicate()
+	var previous: Dictionary = prepared.previous
+	var timings: Dictionary = prepared.timings.duplicate()
 	if DirAccess.make_dir_recursive_absolute(paths.material.get_base_dir()) != OK: return failure("Could not create the material output folder.")
 	var images := {}
 	var receipts := {}
 	var reused := {}
 	var written: Array[String] = []
 	var preview := Preview.new()
-	var cache_matches: bool = not preview_cache.get("live", false) and preview_cache.get("key", "") == preview_key(target)
+	preview.shared_cache = false
 	for channel in CHANNELS:
+		if job and not job.report("Writing " + str(channel) + "...", float(CHANNELS.find(channel)) / CHANNELS.size()):
+			_cleanup(written)
+			return failure("Material export cancelled.")
 		var stage := Time.get_ticks_usec()
 		var image: Image
-		# Responsive painting commits coverage before the detail preview finishes.
-		# Its albedo is current, but deferred detail maps must be baked from artwork.
-		var channel_current: bool = cache_matches and (channel == &"albedo" or not preview_cache.get("deferred", false))
-		var cached: Image = preview_cache.get(channel, {}).get("image") if channel_current else null
 		var format := Image.FORMAT_RF if channel == &"heightmap" else (Image.FORMAT_R8 if channel in [&"roughness", &"metallic", &"ao"] else Image.FORMAT_RGBA8)
-		if cached and cached.get_size() == target.size and cached.get_format() == format and not cached.has_mipmaps():
-			# Export owns a snapshot; later strokes must not mutate pending pixels.
-			image = cached.duplicate()
+		if prepared.cached.has(channel):
+			image = prepared.cached[channel]
 			timings.cached_channels += 1
 		else:
-			image = preview.composite(target, Rect2i(Vector2i.ZERO, target.size), channel)
+			image = preview.composite(prepared.target, Rect2i(Vector2i.ZERO, prepared.size), channel)
 		if not image or image.is_empty():
 			_cleanup(written)
 			return failure("Could not bake " + str(channel) + ".")
@@ -251,9 +274,11 @@ static func write_textures(target, destination: String, members: Array, export_o
 		receipts[channel] = {"pixels_sha256": pixel_hash, "file_sha256": FileAccess.get_sha256(paths[channel]), "import_sha256": _import_fingerprint(paths[channel])}
 		timings.written_channels += 1
 		timings.write_ms += (Time.get_ticks_usec() - stage) / 1000.0
-	var key := content_key(target)
+	if job and job.cancelled():
+		_cleanup(written)
+		return failure("Material export cancelled.")
 	timings.total_write_ms = (Time.get_ticks_usec() - started) / 1000.0
-	return {"status": "ok", "paths": paths, "images": images, "content_key": key, "written": written, "expected_hash": expected_hash, "updating": updating, "channel_receipts": receipts, "reused": reused, "timings": timings}
+	return {"status": "ok", "paths": paths, "images": images, "content_key": prepared.content_key, "written": written, "expected_hash": prepared.expected_hash, "updating": prepared.updating, "channel_receipts": receipts, "reused": reused, "timings": timings}
 
 static func loading_message(nodes: Array) -> String:
 	for node in nodes:
@@ -296,10 +321,49 @@ static func _import_fingerprint(path: String) -> String:
 	return JSON.stringify(values).sha256_text()
 
 static func displacement_settings(target) -> Dictionary:
+	if displacement_disabled(target): return {}
+	return authored_displacement_settings(target)
+
+static func displacement_disabled(target) -> bool:
+	return target != null and target.binding.get("material_displacement_disabled", false) == true
+
+static func authored_displacement_settings(target) -> Dictionary:
 	if target.binding.has("material_displacement"):
 		var settings = target.binding.material_displacement
 		return settings.duplicate() if settings is Dictionary and Displacement.valid_settings(settings) else {}
 	return _layer_displacement(target.nodes)
+
+static func apply_surface_displacement(material: StandardMaterial3D, target) -> void:
+	var parallax = _layer_parallax(target.nodes)
+	# Albedo-only edits retain the original surface's height behavior.
+	if parallax != null: Displacement.HeightMap.set_parallax(material, parallax)
+	elif target.binding.get("material_surface", false): Displacement.HeightMap.set_parallax(material, false)
+	Displacement.attach(material, displacement_settings(target))
+	if displacement_disabled(target):
+		material.set_meta(Displacement.DISABLED, true)
+		material.set_meta(Displacement.SUSPENDED_SETTINGS, authored_displacement_settings(target))
+		# Keep the height texture but disable parallax as well as vertex motion.
+		material.heightmap_enabled = false
+	else:
+		if material.has_meta(Displacement.DISABLED): material.remove_meta(Displacement.DISABLED)
+		if material.has_meta(Displacement.SUSPENDED_SETTINGS): material.remove_meta(Displacement.SUSPENDED_SETTINGS)
+		Displacement.HeightMap.set_parallax(material, Displacement.HeightMap.parallax_enabled(material))
+
+static func parallax_enabled(target) -> bool:
+	return _layer_parallax(target.nodes) == true
+
+static func _layer_parallax(nodes: Array) -> Variant:
+	# A combined surface has one parallax switch. The first visible height layer
+	# supplies it, matching the stack-order rule for mesh displacement settings.
+	for node in nodes:
+		if not node.visible or node.opacity <= 0.0: continue
+		if node.is_material_layer():
+			var source = node.material_payload.get_source()
+			if source.has_image(&"heightmap"): return source.get_parallax()
+		elif not node.children.is_empty():
+			var value = _layer_parallax(node.children)
+			if value != null: return value
+	return null
 
 static func _layer_displacement(nodes: Array) -> Dictionary:
 	# Imported shader settings take priority. Otherwise the first visible shader
@@ -325,7 +389,7 @@ static func make_material(textures: Dictionary, source: StandardMaterial3D) -> S
 	material.normal_scale = 1.0
 	material.ao_texture = textures.get(&"ao")
 	material.ao_enabled = material.ao_texture != null
-	preload("res://addons/GDDraw/gddraw_height_map.gd").configure(material, textures.get(&"heightmap"))
+	Displacement.HeightMap.configure(material, textures.get(&"heightmap"), Displacement.HeightMap.parallax_enabled(source))
 	material.ao_texture_channel = BaseMaterial3D.TEXTURE_CHANNEL_RED
 	material.roughness = 1.0
 	material.metallic = 1.0
@@ -363,6 +427,7 @@ static func finish(target, members: Array, pending: Dictionary, textures: Dictio
 				assignment.previous = snapshots[previous]
 	var surface := make_material(textures, StandardMaterial3D.new() if export_only else members[0].session.material)
 	var output_settings := displacement_settings(target)
+	apply_surface_displacement(surface, target)
 	if output_settings.get("preserve_edges", false) and not export_only:
 		var mesh_changes := []
 		var seen := {}
@@ -462,7 +527,7 @@ static func is_dirty(target, members: Array) -> bool:
 		if not material is StandardMaterial3D or material.albedo_color != Color.WHITE or material.roughness != 1.0 or material.metallic != 1.0 or not material.roughness_texture or not material.metallic_texture: return true
 		var expected_normal := displacement_settings(target).is_empty() or preload("res://addons/GDDraw/gddraw_normal_map.gd").has_maps(target.nodes)
 		if material.normal_enabled != expected_normal or not material.normal_texture or material.normal_scale != 1.0 or not material.ao_enabled or not material.ao_texture: return true
-		if not material.heightmap_enabled or not material.heightmap_texture or material.heightmap_scale != 16.0 or material.heightmap_flip_texture or not material.heightmap_deep_parallax: return true
+		if material.heightmap_enabled != (parallax_enabled(target) and not displacement_disabled(target)) or not material.heightmap_texture or material.heightmap_scale != 16.0 or material.heightmap_flip_texture or not material.heightmap_deep_parallax: return true
 	return members.is_empty()
 
 static func _validate_publish(pending: Dictionary) -> String:

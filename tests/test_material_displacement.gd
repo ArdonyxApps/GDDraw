@@ -25,8 +25,10 @@ func _run():
 	root.add_child(preview)
 	preview.viewport.transparent_bg = true
 	var controls := Controls.new()
+	controls.creation_mode = true
 	root.add_child(controls)
 	controls.bind_preview(preview)
+	controls.load_settings({"enabled": true, "amount": 0.2, "midlevel": 1.0, "preserve_edges": false})
 	check(controls.toggle.disabled, "empty preview disables displacement")
 	var source := StandardMaterial3D.new()
 	source.albedo_color = Color(0.6, 0.3, 0.12)

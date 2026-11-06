@@ -73,14 +73,19 @@ func get_coverage_copy() -> Image:
 
 
 ## Internal edits retain ownership while reusing the hash of unchanged pixels.
-func copy():
+func copy(read_only_coverage := false):
 	_ensure_coverage_tiles()
 	var result = get_script().new()
 	result._source = _source
-	result._coverage = _coverage.duplicate()
+	# Published masks are replaced, never edited in place. Read-only detail
+	# snapshots may retain their image; editable/adopted copies still own pixels.
+	result._coverage = _coverage if read_only_coverage else _coverage.duplicate()
 	result._coverage_fingerprint = _coverage_fingerprint
-	result._coverage_tiles = _coverage_tiles
-	result._coverage_tile_kinds = _coverage_tile_kinds
+	# Packed arrays share storage on assignment. Preview resizing and coverage
+	# edits update this index, so even snapshots sharing read-only mask pixels
+	# must own their metadata or they can erase tiles from another workspace.
+	result._coverage_tiles = _coverage_tiles.duplicate()
+	result._coverage_tile_kinds = _coverage_tile_kinds.duplicate()
 	result._coverage_uniform = _coverage_uniform
 	result.id = id
 	result.name = name
@@ -107,6 +112,20 @@ func with_coverage_patch(patch: Image, position: Vector2i):
 
 func get_bounds() -> Rect2i:
 	return Rect2i(origin, _coverage.get_size())
+
+
+func with_workspace_regions(workspace: Image, regions: Array[Rect2i]) -> Dictionary:
+	if locked: return {}
+	var result
+	var changed: Array[Rect2i] = []
+	for area in regions:
+		var patch := preload("res://addons/GDDraw/gddraw_material_preview.gd").coverage(workspace.get_region(area))
+		if _coverage.get_region(area).get_data() == patch.get_data(): continue
+		if not result: result = copy()
+		result._coverage.blit_rect(patch, Rect2i(Vector2i.ZERO, area.size), area.position)
+		result._update_coverage_fingerprint(area)
+		changed.append(area)
+	return {"payload": result, "regions": changed} if result else {}
 
 
 func get_coverage_region(document_region: Rect2i) -> Image:

@@ -851,42 +851,39 @@ failure feedback, and recovery after correcting an Inspector setting. A local
 rendered check also exercised the ship's real geometry and seven material
 settings using 64px placeholder maps to isolate compatibility from 4K I/O.
 
-## Performance and Quality painting previews
+## Material painting previews
 
-The Materials menu has a Painting Preview section. Quality retains the existing
-appearance and is the default; Performance uses albedo with basic lighting.
-The choice is remembered per project. Library thumbnails and import previews
-are independent of the document's painting quality setting.
+Material painting uses the full-material workflow. The former Performance and
+Quality selector and its branches have been removed; obsolete saved mode
+preferences are ignored. Library thumbnails and import previews remain independent
+of the document preview.
 
-Performance prepares, composites, and uploads only albedo, including initial
-object preloads, the active brush, standby objects, fills, history restores,
-and layer reordering. It does not schedule post-stroke detail refinement.
-Switching finishes the current stroke, cancels obsolete background work, and
-releases retained detail composites and GPU bindings. An in-flight fill finishes
-before the switch applies. Quality rebuilds details in the background while
-albedo remains visible; obsolete results cannot publish after another switch.
-Selecting a detail channel for inspection switches back to Quality.
+Responsive painting is enabled by default. Large surfaces show immediate albedo
+feedback while drawing and refine the other channels automatically in the
+background. Active and standby object preparation retains all CPU channels, with
+detail GPU uploads deferred until needed. A cold object crossing prepares albedo
+first and queues its remaining detail automatically. Temporary albedo-only cache
+entries describe map readiness; they are never a persistent painting mode. Undo
+and layer reordering retain their responsive refresh paths, and fills produce
+all channels for 3D targets.
 
-Original material sources and coverage remain intact in both modes. Initial
-source decoding still captures all authored maps for correct artwork and export;
-Performance avoids the additional per-target detail composites, not all source
-memory. Saving/export bakes missing channels at full resolution and can therefore
-take longer in Performance. Mode changes add no artwork history operations.
+Saving/export builds any pending channels at full resolution. Channel inspection,
+source caching, and the background refinement scheduler use the same material
+workflow. The Responsive painting preview checkbox still controls whether large
+brush strokes defer detail until release.
 
-`tests/test_material_quality.gd` checks cross-object strokes, undo/redo, color
-painting, reordering, fills, in-flight cancellation, preparation, and exact
-six-channel export in Performance and during Quality rebuilding. Native
-Compatibility-renderer checks measured CPU composite buffers at 32,768 bytes
-versus 122,880 bytes for two 64-square targets: a 73.3% reduction in this buffer
-category. The same formats use 64 MiB versus 240 MiB per 4K target. This excludes
-source maps, layers, coverage, history, worker snapshots, and GPU storage; it is
-not a claim of a 73% reduction in total editor RAM. The diagnostic
+`tests/test_material_quality.gd` checks ignored legacy preferences, cross-object
+strokes, undo/redo, color painting, reordering, fills, preparation, automatic
+refinement, and exact six-channel export both before and after refinement.
 `_material_preview_buffer_bytes()` counts unique retained CPU composite images
-without copying their pixels. Full-size ship testing remains a release check.
+without copying their pixels. All six full-size maps consume 240 MiB per 4K
+target in the current formats; compact uniform maps can use less. This excludes
+source maps, layers, coverage, history, worker snapshots, and GPU storage.
+Full-size ship memory testing remains a release check.
 
 ## Material strokes crossing between objects
 
-Albedo-only painting still owns a material source, coverage mask, and disposable
+Responsive material painting still owns a material source, coverage mask, and disposable
 layer image. A Color stroke edits its existing raster buffer. Profiling found
 two additional costs at a material handoff: hashing all coverage pixels when
 committing the departing object, and reconstructing a destination whose prepared

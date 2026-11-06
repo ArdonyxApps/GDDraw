@@ -42,8 +42,7 @@ When a paint layer or group has keyboard focus in the Layers tree, these Affinit
 
 The same shortcuts appear at the right side of the layer context menu. Commands that cannot modify a protected or locked item are disabled.
 
-Right-click a selected row to keep the selection and open its bulk actions.
-Drag a selected row to move the selection together, including into nested groups.
+Right-click a selected row to keep the selection and open its bulk actions. Drag a selected row to move the selection together, including into nested groups.
 
 ## Panel tabs
 
@@ -51,6 +50,19 @@ Drag a selected row to move the selection together, including into nested groups
 - Left / Right Arrow — Select the neighboring tab while the tab strip has focus.
 - Home / End — Select the first or last tab in that group.
 - Rail button — Toggle that panel; its blue state means open, including inactive tabs.
+
+## Material library and previews
+
+- Click a material tile — Select it for upcoming Material strokes.
+- Double-click a tile — Open quick settings.
+- Click an adjusted tile's gear — Open its quick settings and changed values.
+- Right-click a tile — Open material actions without switching the paint selection.
+- Mouse wheel over a material/channel preview — Zoom the inspected view.
+- Middle-drag in a material/channel preview — Pan the inspected view.
+- Enable **Move**, then primary-drag — Pan without a middle mouse button.
+- **Fit** — Center and fit the inspected image.
+
+These preview navigation controls do not change UV placement. **Apply** commits quick settings; **Cancel** restores the draft. The model-tools/status surface action acts immediately instead. See [Materials](materials.md).
 
 ## Text
 

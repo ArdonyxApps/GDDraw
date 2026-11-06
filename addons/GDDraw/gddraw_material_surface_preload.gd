@@ -6,6 +6,7 @@ const Warmup := preload("res://addons/GDDraw/gddraw_material_paint_warmup.gd")
 var budget := 512 * 1024 * 1024
 var bytes := 0
 var paused := false
+var allow_gpu_work := true
 var pending := {}
 var cache := {}
 var errors := {}
@@ -13,12 +14,15 @@ var active := {}
 var total := 0
 var processed := 0
 var worker := Warmup.new()
-# One fully prepared next object, including GPU maps and the current brush.
+# One prepared next object, including the current brush and required GPU maps.
+# Responsive painting retains CPU detail baselines and uploads albedo first.
 # Larger targets keep the compact path rather than allocating a huge standby.
 var standby := Warmup.new()
 var standby_pixel_limit := 4096 * 4096
 
 func _ready() -> void:
+	worker.job_priority = Warmup.Job.Priority.BACKGROUND
+	standby.job_priority = Warmup.Job.Priority.NORMAL
 	add_child(worker)
 	add_child(standby)
 	standby.changed.connect(func(): changed.emit())
@@ -73,6 +77,8 @@ func busy() -> bool:
 	return not pending.is_empty() or not active.is_empty() or standby.busy()
 
 func _process(_delta: float) -> void:
+	worker.allow_gpu_work = allow_gpu_work
+	standby.allow_gpu_work = allow_gpu_work
 	worker.set_process(not paused)
 	standby.set_process(not paused)
 	if paused: return
@@ -133,7 +139,9 @@ func _process(_delta: float) -> void:
 		processed += 1
 		changed.emit()
 		return
-	if pending.is_empty(): return
+	# Completed CPU jobs can be harvested while drawing. Capturing new scene
+	# textures waits for a gap, so readbacks do not interrupt active dabs.
+	if pending.is_empty() or not allow_gpu_work: return
 	var key = pending.keys()[0]
 	var build: Callable = pending[key]
 	pending.erase(key)

@@ -1,5 +1,6 @@
 @tool
 extends RefCounted
+const ToolLimits := preload("res://addons/GDDraw/gddraw_tool_limits.gd")
 
 static func render(recipe: Dictionary, size: Vector2i, mask: Image = null) -> Image:
 	# Reuse the canvas text engine for document scaling, including its glyph
@@ -39,4 +40,4 @@ static func valid_recipe(value: Variant) -> bool:
 	if value.get("font_data", "").length() > 48 * 1024 * 1024: return false
 	for key in ["font_size", "rotation", "alignment", "wrapping", "fill"]:
 		if not (value.get(key) is float or value.get(key) is int) or not is_finite(float(value[key])): return false
-	return value.font_size >= 1 and value.font_size <= 512 and int(value.alignment) in [0, 1, 2] and int(value.wrapping) in [0, 1] and int(value.fill) in [0, 1]
+	return value.font_size >= 1 and value.font_size <= ToolLimits.MAX_TEXT_SIZE and int(value.alignment) in [0, 1, 2] and int(value.wrapping) in [0, 1] and int(value.fill) in [0, 1]

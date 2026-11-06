@@ -48,8 +48,9 @@ func export_2d() -> void:
 	dock._save_3d_batch_dialog.set_plan(rows, true, true, true, output_dir + "/flat.gddraw", false)
 	check(dock._validate_3d_batch_save_dialog(), "2D export review validates without scene")
 	dock._on_3d_batch_save_all_requested()
-	for frame in range(30):
+	for frame in range(600):
 		dock._advance_3d_batch_save_workflow()
+		await process_frame
 		if dock._batch_texture_save_stage == dock.BatchTextureSaveStage.IDLE: break
 	check(FileAccess.file_exists(output_dir + "/flat.tres") and FileAccess.file_exists(output_dir + "/flat.gddraw"), "2D export saves material plus editable document")
 	var material: StandardMaterial3D = ResourceLoader.load(output_dir + "/flat.tres", "StandardMaterial3D", ResourceLoader.CACHE_MODE_IGNORE)
@@ -69,8 +70,9 @@ func export_2d() -> void:
 	var item: TreeItem = dock._save_3d_batch_dialog._item_by_target_id[target.target_id]
 	check(item.get_text(dock._save_3d_batch_dialog.COLUMN_ACTION) == "Update Material", "2D review labels repeat export Update Material")
 	dock._on_3d_batch_save_all_requested()
-	for frame in range(30):
+	for frame in range(600):
 		dock._advance_3d_batch_save_workflow()
+		await process_frame
 		if dock._batch_texture_save_stage == dock.BatchTextureSaveStage.IDLE: break
 	check(dock._batch_texture_save_context.get("failures", []).is_empty() and target.binding.material_export.content_key == Export.content_key(target), "2D batch updates saved export")
 	var latest_receipt: Dictionary = target.binding.material_export.duplicate(true)
@@ -314,8 +316,9 @@ func export_workflow() -> void:
 		dock._save_3d_batch_dialog._refresh_preview()
 		check(dock._save_3d_batch_dialog._preview_image != null, "review displays channel %d" % channel_index)
 	dock._start_3d_batch_save(false)
-	for frame in range(30):
+	for frame in range(600):
 		dock._advance_3d_batch_save_workflow()
+		await process_frame
 		if dock._batch_texture_save_stage == dock.BatchTextureSaveStage.IDLE: break
 	check(dock._batch_texture_save_stage == dock.BatchTextureSaveStage.IDLE and FileAccess.file_exists(output_dir + "/batch.gddraw"), "batch completes material assignment plus layered save")
 	check(objects[0].get_active_material(0).resource_path == output_dir + "/batch.tres", "batch assigns exported resource")

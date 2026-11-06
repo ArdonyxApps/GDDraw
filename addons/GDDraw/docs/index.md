@@ -1,15 +1,16 @@
 # Welcome to GDDraw
 
-GDDraw 0.5.0 is a Godot editor plugin for layered 2D artwork and multi-object texture painting. This development build adds [Material coverage painting](materials.md) for 2D documents and compatible imported 3D surfaces.
+GDDraw 0.5.0 is a Godot editor plugin for layered 2D artwork and multi-object texture painting. Paint colors or [complete materials](materials.md) on a flat canvas and compatible imported 3D surfaces, then save editable projects or export Godot-ready assets.
 
 > **Screenshot placeholder:** Add a wide overview of GDDraw in Split View. Show a layered texture in the 2D canvas, the painted model in the 3D preview, and the Layers panel with a small hierarchy expanded.
 
 ## What you can create
 
-- Layered 2D drawings with paint, editable Text, and editable Gradient layers, nested groups, and non-destructive project files.
+- Layered 2D drawings with Paint, Material, editable Text, and editable Gradient layers, nested groups, and editable project files.
 - Reusable color palettes with standard HEX saving and RGB/RGBA export.
 - PNG sprites and texture assets stored directly in the Godot project.
-- Albedo texture edits painted directly on supported `MeshInstance3D` and CSG surfaces.
+- Color texture edits and six-channel material painting on supported `MeshInstance3D` and CSG surfaces.
+- Reusable Godot materials with Albedo, Roughness, Metallic, Normal, AO, and Height textures, optional parallax, and supported vertex displacement.
 - Coordinated 3D painting sessions containing several objects, materials, and textures from one Scene hierarchy.
 - Textured `Sprite2D` and supported CSG nodes created through editor-aware workflows with undo and redo.
 
@@ -19,9 +20,7 @@ See [What's New](whats-new.md) for the latest changes and highlights from earlie
 
 New users should begin with [Getting Started](getting-started.md), then read [Interface](interface.md) and [Tools](tools.md).
 
-For layered artwork, continue with [Layers](layers.md), [Gradients](gradients.md),
-and [Palettes](palettes.md). For continuous painting across model textures, see
-[Painting in 3D](3d-painting.md). Arrange tabs and splits using [Interface](interface.md).
+For layered artwork, continue with [Layers](layers.md), [Gradients](gradients.md), and [Palettes](palettes.md). Start with [Materials](materials.md) to import a texture set, paint coverage, adjust its appearance, and export a material. For continuous painting across model textures, see [Painting in 3D](3d-painting.md). Arrange tabs and splits using [Interface](interface.md).
 
 ## Compatibility
 

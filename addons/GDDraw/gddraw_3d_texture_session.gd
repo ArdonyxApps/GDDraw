@@ -219,7 +219,7 @@ func assign_saved_image_as(image: Image, path: String, next_texture: Texture2D, 
 	if not assigned:
 		return {
 			STATUS: STATUS_ERROR,
-			MESSAGE: "Saved %s, but Godot could not update the active material reference." % path,
+			MESSAGE: "Saved %s, but could not assign its texture. %s" % [path, target.assignment_error if target and not target.assignment_error.is_empty() else "Godot could not update the active material reference."],
 			"file_saved": true,
 			"assignment_failed": true,
 		}
@@ -376,6 +376,26 @@ func refresh_geometry() -> Dictionary:
 	if bool(result.get("changed", false)):
 		_refresh_uv_data()
 	return result
+
+
+func rebind_prepared_source(node: Node3D) -> Dictionary:
+	# CSG preparation replaces the scene binding, not the user's texture session.
+	# Keep image baselines, dirty state and preview transforms intact.
+	var next_target = _make_target()
+	var result: Dictionary = next_target.inspect(node)
+	if result.get(STATUS) != STATUS_OK: return result
+	var slot := 0 if node is CSGShape3D else -1
+	result = next_target.select_material(slot)
+	if result.get(STATUS) != STATUS_OK: return result
+	if target: target.release()
+	target = next_target
+	source_node = node
+	mesh_instance = node as MeshInstance3D
+	mesh_snapshot = target.mesh_snapshot
+	material_slot = slot
+	material = target.material
+	_refresh_uv_data()
+	return _result(STATUS_OK, "Prepared source rebound without replacing painted artwork.")
 
 
 func clear() -> void:

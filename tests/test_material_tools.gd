@@ -57,7 +57,11 @@ func import_and_discovery() -> void:
 	material.roughness = 0
 	material.albedo_texture.set_image(solid(Vector2i(2, 3), Color.BLACK))
 	check(source.get_fingerprint() == frozen and source.sample(&"roughness", Vector2.ZERO, false).r > 0.2, "library edits cannot change an existing snapshot")
-	for feature in ["normal_enabled", "emission_enabled", "ao_enabled", "detail_enabled", "heightmap_enabled", "uv1_triplanar", "vertex_color_use_as_albedo"]:
+	for feature in ["normal_enabled", "ao_enabled", "heightmap_enabled"]:
+		var supported := StandardMaterial3D.new()
+		supported.set(feature, true)
+		check(Library.resolve(supported).ok, "supported channel without a map uses its default: " + feature)
+	for feature in ["emission_enabled", "detail_enabled", "uv1_triplanar", "vertex_color_use_as_albedo"]:
 		var unsupported := StandardMaterial3D.new()
 		unsupported.set(feature, true)
 		check(not Library.resolve(unsupported).ok, "reject unsupported feature " + feature)
@@ -70,12 +74,12 @@ func import_and_discovery() -> void:
 	check(ResourceSaver.save(StandardMaterial3D.new(), path) == OK, "save library fixture")
 	var library := Library.new()
 	library.scan(directory)
-	check(library.entries.size() == 3 and library.issues.is_empty(), "discover material with two built-in presets")
-	check(not library.entries[2].has("source") and library.resolve_entry(2).ok, "library resolves texture data only when chosen")
+	check(library.entries.size() == 1 and library.issues.is_empty(), "discover only the project material")
+	check(not library.entries[0].has("source") and library.resolve_entry(0).ok, "library resolves texture data only when chosen")
 	DirAccess.remove_absolute(path)
 	DirAccess.remove_absolute(directory)
 	library.scan(directory)
-	check(library.entries.size() == 2, "missing library keeps usable built-in presets")
+	check(library.entries.is_empty(), "missing library adds no default materials")
 	library.scan("res://../outside")
 	check(not library.issues.is_empty(), "reject non-project traversal")
 
@@ -97,7 +101,7 @@ func preview_parity() -> void:
 	var reference: Dictionary = target.composite_channels()
 	for channel in Source.CHANNELS:
 		var result: Image = preview.composite(target, Rect2i(Vector2i.ZERO, target.size), channel)
-		if channel != &"albedo": result.convert(Image.FORMAT_R8)
+		result.convert(reference[channel].get_format())
 		check(result.get_data() == reference[channel].get_data(), "cached preview matches reference: " + str(channel))
 	var sampled := Preview.samples
 	preview.composite(target, Rect2i(Vector2i(2, 3), Vector2i(5, 5)), &"albedo")
@@ -131,7 +135,7 @@ func stroke(dock, pixel: Vector2i, erase := false, cancel := false) -> void:
 	dock._finish_auto_layer_if_idle()
 
 func tools_workflow() -> void:
-	var dock = load("res://addons/GDDraw/gddraw_dock.gd").new()
+	var dock = load("res://tests/material_test_dock.gd").new()
 	root.add_child(dock)
 	for frame in range(5): await process_frame
 	dock._layer_session.initialize_2d(Vector2i(8, 6))

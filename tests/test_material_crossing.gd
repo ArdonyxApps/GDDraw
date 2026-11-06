@@ -59,7 +59,6 @@ func constrained_crossing(side: int) -> void:
 	var dock := CrossingDock.new()
 	root.add_child(dock)
 	await process_frame
-	dock._material_panel.set_performance_preview(true)
 	dock._material_surface_preload.budget = 3 * side * side * 4
 	dock._begin_3d_layer_session(Discovery.new().discover([hierarchy], Discovery.Scope.SELECTED_HIERARCHY), false, false)
 	dock._on_view_mode_selected(1)
@@ -84,10 +83,13 @@ func constrained_crossing(side: int) -> void:
 	dock._sync_3d_paint_texture()
 	print("Retained conversion crossing %dpx: %.3f ms; %s" % [side, (Time.get_ticks_usec() - started) / 1000.0, dock.release_times])
 	dock.measure_release = false
+	dock._on_3d_paint_uv_finished()
+	var deadline := Time.get_ticks_msec() + 60000
+	while dock._material_3d_active and Time.get_ticks_msec() < deadline: await process_frame
+	check(not dock._material_3d_active, "asynchronous crossing completes the whole gesture")
 	check(target.binding.get("material_surface", false), "crossing adopts a conversion without rebuilding source maps")
 	check(target.nodes.back().material_payload.get_source() == saved_source, "original source ownership transfers without decoding or copying maps")
-	check(not dock._history.can_undo(), "crossing stays in the existing gesture")
-	dock._on_3d_paint_uv_finished()
+	check(dock._history.can_undo(), "crossing commits a single completed gesture")
 	var rendered: Image = dock._material_3d_channels[target.target_id].albedo.image
 	check(rendered.get_data() == target.composite().get_data(), "sharing the opaque color baseline preserves exact albedo")
 	for index in [0, 2]:
@@ -95,6 +97,8 @@ func constrained_crossing(side: int) -> void:
 		check(painted.get_selected_layer().material_payload.get_coverage_copy().get_data().count(0) < side * side, "marks survive on both sides of the crossing")
 	var untouched = dock._layer_session.get_target(bindings[1].target_id)
 	check(not untouched.binding.get("material_surface", false), "preparing other objects does not modify artwork")
+	await wait_refinement(dock)
+	verify_material_targets(dock, "constrained crossing")
 	dock._undo()
 	for restored in dock._layer_session.paint_targets:
 		check(not restored.binding.get("material_surface", false), "one undo restores the entire cross-object gesture")

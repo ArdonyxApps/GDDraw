@@ -43,9 +43,10 @@ func reuse_workflow() -> void:
 	dock._save_3d_batch_dialog.save_layered.set_pressed_no_signal(false)
 	dock._start_3d_batch_save(false)
 	var requested_import := false
-	for step in range(30):
+	for step in range(600):
 		if dock._batch_texture_save_stage == dock.BatchTextureSaveStage.WAITING_TO_SCAN: requested_import = true
 		dock._advance_3d_batch_save_workflow()
+		await process_frame
 		if dock._batch_texture_save_stage == dock.BatchTextureSaveStage.IDLE: break
 	check(not requested_import and dock._batch_texture_save_stage == dock.BatchTextureSaveStage.IDLE, "unchanged batch skips pre-import filesystem scan")
 	check(dock._last_material_save_timings.materials[0].written_channels == 0 and dock._last_material_save_timings.materials[0].reused_channels == 6, "unchanged batch publishes with zero new texture imports")

@@ -45,6 +45,13 @@ static func normalize_composite(image: Image) -> void:
 	# Encoded RGB blending is affine-equivalent to weighted direction blending.
 	# Normalize once after groups and the neutral background have contributed.
 	var bytes := image.get_data()
+	# Untouched preview tiles are already opaque flat normals. Check exact pixel
+	# equality natively instead of visiting every pixel in GDScript. Inspect the
+	# first pixel before allocating packed data so detailed tiles usually bypass
+	# this check. Mixed/transparent tiles retain the existing normalization path.
+	if not image.has_mipmaps() and bytes.size() >= 4 and bytes[0] == 128 and bytes[1] == 128 and bytes[2] == 255 and bytes[3] == 255:
+		var pixels := bytes.to_int32_array()
+		if pixels.count(pixels[0]) == pixels.size(): return
 	for i in range(0, bytes.size(), 4):
 		if bytes[i + 3] == 0 or (bytes[i] == 128 and bytes[i + 1] == 128 and bytes[i + 2] == 255): continue
 		var normal := Vector3(bytes[i] / 127.5 - 1, bytes[i + 1] / 127.5 - 1, bytes[i + 2] / 127.5 - 1)

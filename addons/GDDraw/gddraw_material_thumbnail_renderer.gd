@@ -18,6 +18,7 @@ func _ready() -> void:
 	_sphere = Sphere.new()
 	_sphere.hide()
 	_sphere.viewport.size = Vector2i(192, 192)
+	_sphere.viewport.transparent_bg = true
 	add_child(_sphere)
 
 func queue_resource_preview(path: String, receiver: Object, method: StringName, data: Variant) -> void:
@@ -57,10 +58,18 @@ func _render_material(material: Resource) -> void:
 	if not material is StandardMaterial3D or DisplayServer.get_name() == "headless":
 		_complete(null)
 		return
+	var tint: Color = _current.data.get("albedo_tint", Color.WHITE)
+	var adjustments: Dictionary = _current.data.get("adjustments", {})
+	if tint != Color.WHITE or not adjustments.is_empty():
+		material = material.duplicate()
+		material.albedo_color = preload("res://addons/GDDraw/gddraw_albedo_tint.gd").color(material.albedo_color, tint, false)
+		if adjustments.has("parallax"): Sphere.Displacement.HeightMap.set_parallax(material, adjustments.parallax)
+		if adjustments.has("scale"): material.uv1_scale = Vector3(adjustments.scale.x, adjustments.scale.y, 1)
+		if adjustments.has("offset"): material.uv1_offset = Vector3(adjustments.offset.x, adjustments.offset.y, 0)
+		if adjustments.has("repeat"): material.texture_repeat = adjustments.repeat
 	_sphere.set_preview_options(_current.data.get("shape", 0), _current.data.get("lights", 1))
 	_sphere.show_material(material)
-	var settings := Sphere.Displacement.settings(material)
-	_sphere.set_displacement(_current.data.get("displacement", displacement_enabled), settings.get("amount", 0.2), settings.get("midlevel", 1.0))
+	_sphere.set_displacement_visible(_current.data.get("displacement", displacement_enabled))
 	# Allow sky lighting and the new material to settle before taking an owned image.
 	_frames = 3
 	_sphere.viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS

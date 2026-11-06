@@ -11,18 +11,79 @@ const SCALAR_CHANNELS := [&"roughness", &"metallic", &"ao", &"heightmap"]
 const NormalMap := preload("res://addons/GDDraw/gddraw_normal_map.gd")
 const HeightMap := preload("res://addons/GDDraw/gddraw_height_map.gd")
 const MAX_DIMENSION := 16384
+const AlbedoTint := preload("res://addons/GDDraw/gddraw_albedo_tint.gd")
 
 var _values: Dictionary = {}
 var _images: Dictionary = {}
 var _fingerprint := ""
 var _displacement := {}
+var _parallax := true # Legacy sources retain their original height rendering.
+var _albedo_tint := Color.WHITE
+var _untinted
+var _original
+const DEFAULTS_META := &"gddraw_material_defaults"
+
+func get_original_source(): return _original if _original else get_untinted_source()
+
+func with_parallax(enabled: bool):
+	if enabled == _parallax: return self
+	var original = get_original_source()
+	if enabled == original.get_parallax(): return original.with_albedo_tint(_albedo_tint)
+	var base = get_untinted_source()
+	var result = load("res://addons/GDDraw/gddraw_material_source.gd").new()
+	result._values = base._values
+	result._images = base._images
+	result._displacement = base._displacement
+	result._parallax = enabled
+	result._original = original
+	result._fingerprint = _make_fingerprint(result._values, result._images, result._displacement, enabled)
+	return result.with_albedo_tint(_albedo_tint)
+
+func get_albedo_tint() -> Color: return _albedo_tint
+func get_untinted_source(): return _untinted if _untinted else self
+
+## A reversible variation shares the immutable maps, including all PBR detail.
+## Replacing a tint always starts at the original source, never the last shade.
+func with_albedo_tint(tint: Color):
+	if not AlbedoTint.valid(tint, false, true): return null
+	if tint == _albedo_tint: return self
+	var base = get_untinted_source()
+	if tint == Color.WHITE: return base
+	var result = load("res://addons/GDDraw/gddraw_material_source.gd").new()
+	result._values = base._values
+	result._images = base._images
+	result._displacement = base._displacement
+	result._parallax = base._parallax
+	result._untinted = base
+	result._original = base.get_original_source()
+	result._albedo_tint = tint
+	result._fingerprint = digest((base.get_fingerprint() + ":tint=" + var_to_str(tint)).to_utf8_buffer())
+	return result
+
+## A newly saved material has the visible tint baked into its portable maps.
+## Keep its quick settings neutral without copying unchanged detail maps.
+func baked_albedo_tint():
+	if _albedo_tint == Color.WHITE and _original == null and not has_meta(DEFAULTS_META): return self
+	var result = load("res://addons/GDDraw/gddraw_material_source.gd").new()
+	result._values = _values.duplicate()
+	result._images = _images.duplicate()
+	if has_image(&"albedo"):
+		if _albedo_tint != Color.WHITE: result._images[&"albedo"] = get_image_copy(&"albedo")
+		result._values[&"albedo"] = Color.WHITE
+	else: result._values[&"albedo"] = get_value(&"albedo")
+	for channel in [&"roughness", &"metallic"]:
+		if has_image(channel): result._values[channel] = 1.0
+	result._displacement = _displacement
+	result._parallax = _parallax
+	result._fingerprint = _make_fingerprint(result._values, result._images, _displacement, _parallax)
+	return result
 
 func resolved_source(): return self
 func is_loading() -> bool: return false
 func loading_error() -> String: return ""
 
 
-static func create(albedo := Color.WHITE, roughness := 1.0, metallic := 0.0, images: Dictionary = {}, ao := 1.0, displacement: Dictionary = {}):
+static func create(albedo := Color.WHITE, roughness := 1.0, metallic := 0.0, images: Dictionary = {}, ao := 1.0, displacement: Dictionary = {}, parallax := true):
 	if not preload("res://addons/GDDraw/gddraw_material_displacement.gd").valid_settings(displacement): return null
 	if not displacement.is_empty() and not images.has(&"heightmap"): return null
 	if not valid_unit(roughness) or not valid_unit(metallic) or not valid_unit(ao):
@@ -52,21 +113,27 @@ static func create(albedo := Color.WHITE, roughness := 1.0, metallic := 0.0, ima
 	var result = load("res://addons/GDDraw/gddraw_material_source.gd").new()
 	result._values = {&"albedo": albedo, &"roughness": roughness, &"metallic": metallic, &"normal": NormalMap.FLAT, &"ao": ao, &"heightmap": 1.0}
 	result._displacement = displacement.duplicate()
+	result._parallax = parallax
 	for channel in images:
 		var owned: Image = images[channel].duplicate()
 		owned.clear_mipmaps()
 		result._images[channel] = owned
-	var parts := PackedStringArray([JSON.stringify([albedo.r, albedo.g, albedo.b, roughness, metallic])])
+	result._fingerprint = _make_fingerprint(result._values, result._images, displacement, parallax)
+	return result
+
+static func _make_fingerprint(values: Dictionary, images: Dictionary, displacement: Dictionary, parallax: bool) -> String:
+	var albedo: Color = values[&"albedo"]
+	var parts := PackedStringArray([JSON.stringify([albedo.r, albedo.g, albedo.b, values[&"roughness"], values[&"metallic"]])])
 	# Preserve legacy fingerprints for old three-channel sources.
-	if ao != 1.0: parts.append("ao=" + str(ao))
+	if values[&"ao"] != 1.0: parts.append("ao=" + str(values[&"ao"]))
 	if not displacement.is_empty(): parts.append("displacement=" + JSON.stringify(displacement))
+	if images.has(&"heightmap") and not parallax: parts.append("parallax=false")
 	for channel in CHANNELS:
-		if result._images.has(channel):
-			var image: Image = result._images[channel]
+		if images.has(channel):
+			var image: Image = images[channel]
 			parts.append(str(channel) + str(image.get_size()) + digest(image.get_data()))
 			if channel == &"heightmap" and image.get_format() == Image.FORMAT_RF: parts.append("height:float32")
-	result._fingerprint = digest("|".join(parts).to_utf8_buffer())
-	return result
+	return digest("|".join(parts).to_utf8_buffer())
 
 
 static func valid_unit(value: Variant) -> bool:
@@ -78,10 +145,14 @@ static func channel_label(channel: StringName) -> String:
 
 
 func get_value(channel: StringName) -> Variant:
+	if channel == &"albedo" and _untinted: return AlbedoTint.color(_values[channel], _albedo_tint, false)
 	return _values.get(channel)
 
 func get_displacement() -> Dictionary:
 	return _displacement.duplicate()
+
+func get_parallax() -> bool:
+	return _parallax
 
 
 func is_valid() -> bool:
@@ -111,15 +182,23 @@ func has_image(channel: StringName) -> bool:
 	return _images.has(channel)
 
 
-func get_image_copy(channel: StringName) -> Image:
+func get_image_copy(channel: StringName, job = null) -> Image:
+	if job and job.cancelled(): return null
 	var image: Image = _images.get(channel)
-	return image.duplicate() if image else null
+	var result: Image = image.duplicate() if image else null
+	if result and channel == &"albedo" and _untinted: AlbedoTint.apply(result, _albedo_tint, false, null, job)
+	if job and job.cancelled(): return null
+	return result
 
 
 ## Returns owned pixels without exposing the immutable source image. Identity
 ## mapping uses native copies; other placements compute coordinates once per
 ## axis and reuse rows when nearest-neighbor sampling repeats a source row.
 func sample_region(channel: StringName, size: Vector2i, area: Rect2i, scale: Vector2, offset: Vector2, repeat_texture: bool) -> Image:
+	if channel == &"albedo" and _untinted:
+		var tinted: Image = _untinted.sample_region(channel, size, area, scale, offset, repeat_texture)
+		AlbedoTint.apply(tinted, _albedo_tint, false)
+		return tinted
 	if channel == &"heightmap": return _height_region(size, area, scale, offset, repeat_texture)
 	var input: Image = _images.get(channel)
 	if not input:
@@ -224,6 +303,7 @@ func _height_region(size: Vector2i, area: Rect2i, scale: Vector2, offset: Vector
 	return result
 
 func sample(channel: StringName, uv: Vector2, repeat_texture: bool) -> Color:
+	if channel == &"albedo" and _untinted: return AlbedoTint.color(_untinted.sample(channel, uv, repeat_texture), _albedo_tint, false)
 	var image: Image = _images.get(channel)
 	if not image:
 		if channel not in SCALAR_CHANNELS:

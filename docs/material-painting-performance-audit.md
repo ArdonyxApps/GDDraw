@@ -1,12 +1,17 @@
 # Material painting performance audit — 2026-10-11
 
-## Recommendation
+As of 2026-10-18, the Performance mode and selector have been removed. The
+optimized full-material workflow is standard; the mode comparisons below record
+the earlier audit. See [current preview behavior](performance.md#material-painting-previews).
+
+## Original recommendation
 
 Optimize the default Quality workflow first. Performance reduces retained detail
 composites, but does not remove the foreground allocation, coverage commit,
 texture upload, and layer UI costs shared by both modes. Keep it as an optional
 memory/preview tradeoff while fixing that shared pipeline. No mode or runtime
-behavior was changed during this audit.
+behavior was changed during the initial audit. The implementation follow-up below
+records the subsequent changes.
 
 The largest reproduced problem is a **partially prepared destination**, not the
 steady-state dab. A retained source conversion does not mean that the target has
@@ -142,3 +147,79 @@ measured guarantee. Test the real 33-object/seven-texture ship and the kaiju at
 2K/4K before judging release readiness. Actual-scene ray picking, geometry,
 displacement, render scheduling, and total-process memory remain unmeasured in
 this audit.
+
+## Implementation follow-up
+
+Implemented after the audit:
+
+- Quality reuses unchanged albedo during first conversion and retains original
+  scene PBR settings while replacement channels are pending. A compact crossing
+  uploads albedo only; the exact detail composite is refined asynchronously.
+- Unprepared or conversion-only destinations use a dedicated preparation worker.
+  Incoming hits retain their order and brush settings, including returns to
+  earlier objects. Normal mouse release leaves the editor responsive while the
+  queue drains, then commits one history transaction. Pending source objects are
+  tracked for cancellation. Explicit undo, tool/material changes, or another
+  press resolve the existing transaction before proceeding; that exceptional
+  interruption path can still perform synchronous work.
+- CPU preparation/completion can advance during drawing. Ordinary preparation
+  readbacks and uploads remain gated; the requested destination's worker can
+  advance the GPU work needed to unblock its queued stroke.
+- 3D layer-row thumbnails render on a private snapshot in one background job.
+  Old icons remain visible, results are checked against current layer/session
+  state, and publication updates icons without rebuilding or selecting rows.
+- Non-overlapping strokes use lazily allocated float blocks instead of a full
+  image-sized accumulation array. A tiny 4K stroke no longer reserves 64 MiB for
+  this array. Full RGBA workspaces, layer images, and display uploads still exist;
+  this is not a claim that all painting storage has become sparse.
+
+Native measurements using the same diagnostic fixture:
+
+| Case | Before | After |
+| --- | ---: | ---: |
+| Seven 4K targets, Quality crossing handler plus sync | 3,698 ms | 22 ms |
+| Completely cold 2K Quality crossing handler plus sync | 1,063 ms | 7 ms |
+| Prepared 2K Quality crossing | 14 ms | 11 ms |
+| Prepared 2K Quality release | 64 ms | 12 ms |
+
+The asynchronous case moves work out of input; it does not make preparation
+instantaneous. The seven-target run finished draining 63 ms after mouse release,
+following 20 frame-spaced movement samples. The largest measured replay batch
+was 30 ms. Its very short queued-input timings must not be interpreted as actual
+dab-rendering timings. Full-frame/GPU latency, full display-image transfers, and
+explicit interruptions of a still-pending gesture remain performance limits.
+
+Validation adds `tests/test_material_handoff.gd`: cold/trimmed destinations,
+ordered cross-object samples, original detail preservation, release, cancellation,
+source changes, another press, undo during preparation, eventual thumbnail
+parity/selection stability, CPU preparation with GPU work gated, and sparse
+accumulation parity against a dense reference for color/material brushes and
+erasers across suspension. Existing cross-object tests now await a completed
+asynchronous gesture before comparing history. Existing tool checks were also
+updated for already-supported normal/AO/height channels and their actual formats;
+their five stale failures were reproduced on the pre-change baseline.
+
+### Immediate feedback during queued crossings (October 12)
+
+The ordered queue avoided an editor freeze, but visible albedo still waited for
+preparation and replay. Pending samples now also rasterize into disposable albedo
+previews, capped at 512 pixels on their longest side. These use private, reduced
+layer snapshots and the existing brush/UV and layer compositing code. Every
+affected private viewport material displays the latest input independently of
+the preparation queue, retaining its existing PBR/displacement settings.
+
+The temporary albedo can look softer, especially with very small brushes. It is
+never adopted by the canvas, history, source scene, or export. Full-resolution
+replay still produces the authoritative result. The latest exact dab is flushed
+before dropping the temporary textures; cancellation and interruptions restore
+the underlying material textures and dispose of the private previews. Foreground
+crossing preparation also skips the ordinary 75 ms warmup debounce.
+
+Validation deliberately stops the preparation worker while moving across three
+objects and back. It checks visible coverage at the latest input, actual preview
+texture bindings, pointer gaps, unchanged document dimensions, eventual exact
+albedo, cleanup, cancellation, source changes, undo, redo, and another press.
+The native seven-target 4K cache-pressure probe measured a 36 ms first crossing
+(including immediate feedback), 0.3 ms median subsequent input/update, and a
+9 ms maximum replay batch. This synthetic run completed replay before release;
+these are CPU handler timings, not a full ship-scene GPU/frame-time guarantee.

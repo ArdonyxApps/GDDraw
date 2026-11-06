@@ -167,6 +167,7 @@ func _run():
 	viewport_instance.add_child(controller)
 	controller.configure(viewport_instance, material, PackedInt32Array([0]), true)
 	check(Edges.prepared(viewport_instance.mesh) and plane.surface_get_arrays(0) == original, "viewport uses private prepared geometry")
+	check(controller.preparation_status().label == "Preview prepared only", "controller reports private preparation distinctly")
 	controller.set_enabled(false)
 	check(viewport_instance.mesh == plane, "disabling viewport displacement restores unprepared mesh")
 	viewport_instance.queue_free()
@@ -178,10 +179,32 @@ func _run():
 	unsupported_controller.configure(unsupported_instance, material, PackedInt32Array([0]), true)
 	for update in 8: unsupported_controller.refresh()
 	check(unsupported_controller.attempts == 1 and unsupported_instance.mesh == custom, "unsupported mesh preparation is attempted only once across texture refreshes")
+	check(unsupported_controller.preparation_status().label == "Preparation failed" and unsupported_controller.preparation_status().message.contains("CUSTOM0"), "failed preview preparation exposes the actual reason")
+	check(unsupported_controller._shader.get_shader_parameter("amount") == 0.0, "failed preparation explicitly suppresses protected displacement")
 	custom.emit_changed()
 	unsupported_controller.refresh()
 	check(unsupported_controller.attempts == 2, "geometry changes allow a fresh preparation attempt")
 	unsupported_instance.queue_free()
+	var rig_preview := MeshInstance3D.new()
+	rig_preview.mesh = plane
+	scene.add_child(rig_preview)
+	var rig_controller := Controller.new()
+	rig_preview.add_child(rig_controller)
+	rig_controller.preparation_block_reason = "GDDraw does not currently support Preserve edges for rigged meshes."
+	var rig_material := StandardMaterial3D.new()
+	rig_controller.configure(rig_preview, rig_material, PackedInt32Array([0]), true)
+	check(rig_controller.preparation_status().label.is_empty(), "ordinary rigged texture painting has no preparation warning")
+	rig_material.heightmap_enabled = true
+	rig_material.heightmap_texture = material.heightmap_texture
+	Adapter.attach(rig_material, Adapter.settings(material))
+	rig_controller.refresh()
+	check(rig_controller.preparation_status().label == "Protected displacement unavailable", "rigged protection is a capability warning rather than a failed operation")
+	check(rig_controller._shader.get_shader_parameter("amount") == 0.0, "unsupported rigged protection remains suppressed")
+	rig_controller.set_enabled(false)
+	check(rig_controller.preparation_status().label == "Protected displacement unavailable", "display-only toggle does not hide a saved material limitation")
+	Adapter.attach(rig_material, {})
+	check(rig_controller.preparation_status().label.is_empty(), "removing protected displacement clears the rig warning")
+	rig_preview.queue_free()
 	var csg := CSGCylinder3D.new()
 	csg.name = "Cylinder"
 	csg.sides = 32

@@ -1,8 +1,10 @@
 extends "res://tests/test_material_detail.gd"
+const DisplacementWarning := preload("res://addons/GDDraw/gddraw_displacement_warning.gd")
 
 func _run() -> void:
 	height_conversion()
 	height_coverage()
+	layered_displacement_protection()
 	for path in temporary_paths: DirAccess.remove_absolute(path)
 	print("Material height: %d assertions, %d failures" % [assertions, failures])
 	quit(0 if failures == 0 else 1)
@@ -68,3 +70,40 @@ func height_coverage() -> void:
 	manifest.format_version = 7
 	build.files[Document.MANIFEST_PATH] = JSON.stringify(manifest).to_utf8_buffer()
 	check(not Document.load_into_session(write_archive(build.files), restored).ok, "height payload requires version eight")
+
+func layered_displacement_protection() -> void:
+	var session = make_session()
+	var target = session.get_active_target()
+	var settings := {"enabled": true, "amount": 0.2, "midlevel": 1.0, "preserve_edges": false, "center_displacement": false, "edge_width": 0.03}
+	var protected_settings := settings.duplicate()
+	protected_settings.preserve_edges = true
+	var dark = Source.create(Color.WHITE, 1, 0, {&"heightmap": solid(Vector2i(2, 2), Color.BLACK, Image.FORMAT_RF)}, 1.0, settings)
+	var light = Source.create(Color.WHITE, 1, 0, {&"heightmap": solid(Vector2i(2, 2), Color.WHITE, Image.FORMAT_RF)}, 1.0, protected_settings)
+	var base: String = target.add_material_layer(Payload.create_uniform(dark, target.size, 255))
+	check(Export.displacement_settings(target) == settings, "first displacement layer supplies whole-surface settings")
+	var warning := DisplacementWarning.message(target, {})
+	check(warning.contains("Preserve edges is off") and not warning.contains("settings differ"), "one unprotected material warns even without a settings conflict")
+	var before: Image = target.composite_channels().heightmap
+	target.add_paint_layer("Color only", solid(target.size, Color.RED))
+	check(target.composite_channels().heightmap.get_data() == before.get_data() and Export.displacement_settings(target) == settings, "color-only layer neither repairs nor changes displacement")
+	var mask := solid(target.size, Color.BLACK, Image.FORMAT_R8)
+	mask.fill_rect(Rect2i(0, 0, 2, target.size.y), Color.WHITE)
+	var top: String = target.add_material_layer(Payload.create(light, mask))
+	check(Export.displacement_settings(target) == protected_settings, "topmost displacement layer changes protection for the entire unbound surface")
+	var blended: Image = target.composite_channels().heightmap
+	check(blended.get_pixel(0, 0).r == 1.0 and blended.get_pixel(4, 0).r == 0.0, "layer coverage changes height only inside the painted area")
+	warning = DisplacementWarning.message(target, {})
+	check(warning.contains("settings differ") and warning.contains("Preserve edges is off"), "mixed protection explains both the conflict and unprotected source")
+	target.binding["material_displacement"] = settings.duplicate()
+	check(Export.displacement_settings(target) == settings, "imported or saved settings retain priority over a protected layer")
+	check(target.composite_channels().heightmap.get_data() == blended.get_data(), "settings priority does not change height blending")
+	target.binding.erase("material_displacement")
+	target.set_node_visible(base, false)
+	check(DisplacementWarning.message(target, {}).is_empty(), "hidden unprotected layers do not warn")
+	check(DisplacementWarning.message(target, {"name": "Selected unprotected", "source": dark}).contains("Selected unprotected"), "selected unprotected material warns before painting")
+	check(DisplacementWarning.message(target, {}, [], {}, [{"name": "Neighbor", "settings": settings}]).contains("Neighbor"), "unprotected neighboring material warns")
+	target.set_node_visible(top, false)
+	check(DisplacementWarning.message(target, {}).is_empty(), "color-only surface has no displacement warning")
+	check(DisplacementWarning.message(target, {}, [], settings).contains("Preserve edges is off"), "unprotected preview fallback warns")
+	target.set_node_visible(top, true)
+	check(DisplacementWarning.message(target, {}, [BoxMesh.new()]).contains("prepared geometry"), "protected unprepared meshes retain preparation guidance")

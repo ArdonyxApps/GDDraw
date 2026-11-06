@@ -25,7 +25,7 @@ static func valid_state(state: Dictionary, depth := 0) -> bool:
 	return true
 
 
-static func apply(image: Image, tint: Color, opaque: bool, opaque_area: Variant = null) -> void:
+static func apply(image: Image, tint: Color, opaque: bool, opaque_area: Variant = null, job = null) -> void:
 	if tint == Color.WHITE and not opaque: return
 	var opaque_all: bool = opaque and (opaque_area == null or opaque_area.encloses(Rect2i(Vector2i.ZERO, image.get_size())))
 	if tint == Color.WHITE and opaque_all:
@@ -43,6 +43,7 @@ static func apply(image: Image, tint: Color, opaque: bool, opaque_area: Variant 
 		lookup[512 + value] = roundi(mapped.b * 255.0)
 	var bytes := image.get_data()
 	for offset in range(0, bytes.size(), 4):
+		if job and offset % 65536 == 0 and job.cancelled(): return
 		bytes[offset] = lookup[bytes[offset]]
 		bytes[offset + 1] = lookup[256 + bytes[offset + 1]]
 		bytes[offset + 2] = lookup[512 + bytes[offset + 2]]

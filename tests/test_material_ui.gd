@@ -30,6 +30,7 @@ func _run() -> void:
 func library_and_editor() -> void:
 	var folder := "res://material_ui_fixture/run_%d" % Time.get_ticks_usec()
 	var panel := MaterialPanel.new()
+	preload("res://tests/material_fixtures.gd").use_library(panel)
 	root.add_child(panel)
 	var settings := Settings.new()
 	settings.values["material_directory"] = folder
@@ -104,15 +105,15 @@ func library_and_editor() -> void:
 	panel.editor._create()
 	await wait_task(panel.editor.task)
 	check(FileAccess.get_file_as_bytes(panel.chosen.path) == bytes and panel.editor.notice.text.contains("exists"), "Create refuses to overwrite an existing material")
-	check(not Library.save_new(panel.chosen, Library.BUNDLED_FOLDER).ok, "bundled materials cannot be overwritten")
+	check(not Library.save_new(panel.chosen, "res://addons/GDDraw/materials").ok, "plugin assets cannot be overwritten")
 	var library := Library.new()
-	library.scan(folder, folder)
-	check(library.entries.size() == 3, "overlapping scan roots are deduplicated")
+	library.scan(folder, PackedStringArray([folder]))
+	check(library.entries.size() == 1, "overlapping scan roots are deduplicated")
 	var bundled := folder.path_join("bundle")
 	DirAccess.make_dir_recursive_absolute(bundled)
 	ResourceSaver.save(StandardMaterial3D.new(), bundled.path_join("bundled.tres"))
-	library.scan(folder.path_join("missing"), bundled)
-	check(library.entries.size() == 3 and library.entries[2].path.ends_with("bundled.tres"), "bundled scan works with a missing user folder")
+	library.scan(folder.path_join("missing"), PackedStringArray([bundled]))
+	check(library.entries.size() == 1 and library.entries[0].path.ends_with("bundled.tres"), "additional root works with a missing primary folder")
 	panel._choose(1)
 	check(panel.chosen.source.get_fingerprint() == original, "authoring did not mutate built-in material")
 	panel.queue_free()
@@ -120,6 +121,7 @@ func library_and_editor() -> void:
 
 func search_workflow() -> void:
 	var panel := MaterialPanel.new()
+	preload("res://tests/material_fixtures.gd").use_library(panel)
 	root.add_child(panel)
 	panel.configure(null)
 	panel._choose(0)
@@ -128,11 +130,11 @@ func search_workflow() -> void:
 	panel.search.text_changed.emit(panel.search.text)
 	check(panel.grid.visible_indices == [1], "search matches names regardless of case or surrounding spaces")
 	check(panel.chosen.source == source, "search preserves the active painting material")
-	check(panel.grid._get_tooltip(Vector2(5, 5)).begins_with("Polished metal"), "filtered tile tooltip uses the library entry")
+	check(panel.grid._get_tooltip(Vector2(panel.grid.content_left + 5, 5)).begins_with("Polished metal"), "filtered tile tooltip uses the library entry")
 	var click := InputEventMouseButton.new()
 	click.button_index = MOUSE_BUTTON_LEFT
 	click.pressed = true
-	click.position = Vector2(5, 5)
+	click.position = Vector2(panel.grid.content_left + 5, 5)
 	panel.grid._gui_input(click)
 	check(panel.chosen.name == "Polished metal" and panel.grid.selected_index == 1, "filtered tile selects the correct original library entry")
 	panel.search.text = "no matching material"
@@ -149,6 +151,7 @@ func search_workflow() -> void:
 
 func preview_budget() -> void:
 	var panel := MaterialPanel.new()
+	preload("res://tests/material_fixtures.gd").use_library(panel)
 	panel.size = Vector2(270, 430)
 	root.add_child(panel)
 	var previews := Previews.new()
@@ -190,6 +193,7 @@ func preview_budget() -> void:
 
 func preview_preferences_and_reuse() -> void:
 	var panel := MaterialPanel.new()
+	preload("res://tests/material_fixtures.gd").use_library(panel)
 	var previews := Previews.new()
 	var settings := Settings.new()
 	panel.configure(settings, previews)
@@ -207,16 +211,34 @@ func preview_preferences_and_reuse() -> void:
 	panel.settings_button.button_pressed = false
 	check(panel.grid.cache.get(0) == saved and previews.requests.is_empty(), "quick settings round trip reuses thumbnails without new requests")
 	panel._menu_action(21)
-	check(settings.values.material_preview_shape == 1 and panel.selected_preview.preview_shape == 1 and panel.editor.preview.preview_shape == 1, "menu shape persists and updates all preview surfaces")
+	check(settings.values.material_preview_shape == 1 and panel.selected_preview.preview_shape == 1, "menu shape persists and updates panel preview surfaces")
 	for request in 20:
 		if previews.requests.is_empty(): break
 		previews.finish(icon)
 	panel._menu_action(20)
 	check(panel.grid.cache.get(0) == saved and previews.requests.is_empty(), "returning to a cached shape reuses its thumbnail")
+	var generation: int = panel.grid.generation
+	var preferences: Dictionary = settings.values.duplicate()
+	panel.editor.open_new()
+	check(panel.editor.preview.preview_shape == 0 and panel.editor.preview.preview_lights == 1, "new material inherits current panel preview options")
 	panel.editor.preview.set_preview_options(3, 3, true)
-	check(panel.grid.preview_shape == 3 and panel.selected_preview.preview_shape == 3 and settings.values.material_preview_lights == 3, "import preview controls synchronize with menu and quick settings")
+	check(panel.editor.preview.preview_shape == 3 and panel.editor.preview.preview_lights == 3, "authoring preview changes locally")
+	check(panel.grid.preview_shape == 0 and panel.selected_preview.preview_shape == 0 and panel.grid.preview_lights == 1 and panel.selected_preview.preview_lights == 1, "authoring preview leaves panel previews unchanged")
+	check(settings.values == preferences, "authoring preview does not persist library preferences")
+	check(panel.grid.generation == generation and panel.grid.cache.get(0) == saved and previews.requests.is_empty(), "authoring preview keeps cached thumbnails without regeneration")
+	panel.editor.hide()
+	panel.editor.open_new()
+	check(panel.editor.preview.preview_shape == 0 and panel.editor.preview.preview_lights == 1, "reopening discards local preview choices")
+	panel.editor.hide()
+	panel._menu_action(23)
 	panel._menu_action(30)
-	check(panel.grid.preview_lights == 2 and not panel.selected_preview._lights[0].visible and panel.selected_preview._lights[1].visible, "key and fill lights are independently toggleable")
+	panel._menu_action(31)
+	check(panel.grid.preview_lights == 2 and not panel.selected_preview._lights[0].visible and panel.selected_preview._lights[1].visible, "top and bottom lights are independently toggleable")
+	panel.editor.open_material(panel.library.entries[0], false)
+	check(panel.editor.preview.preview_shape == 3 and panel.editor.preview.preview_lights == 2, "material authoring inherits updated panel defaults")
+	panel.editor.preview.set_preview_options(1, 1, true)
+	check(panel.grid.preview_shape == 3 and panel.grid.preview_lights == 2, "material authoring keeps local options isolated")
+	panel.editor.hide()
 	check(panel.menu.get_popup().is_item_checked(panel.menu.get_popup().get_item_index(23)), "menu marks selected preview object")
 	var material := StandardMaterial3D.new()
 	panel.selected_preview.show_material(material)
@@ -235,7 +257,7 @@ func preview_preferences_and_reuse() -> void:
 	panel.free()
 
 func dock_workflow() -> void:
-	var dock = load("res://addons/GDDraw/gddraw_dock.gd").new()
+	var dock = load("res://tests/material_test_dock.gd").new()
 	root.add_child(dock)
 	await process_frame
 	dock._layer_session.initialize_2d(Vector2i(16, 16))
@@ -277,6 +299,14 @@ func dock_workflow() -> void:
 	panel._update_preview()
 	check(panel.selected_preview.pending == sphere_material, "unchanged settings reuse sphere material")
 	check(panel.preview_mode.selected == 0 and panel.selected_preview.visible and not panel.channel_preview.visible, "default preview shows only the material sphere")
+	check(panel.preview_mode.item_count == 1, "constant-only material offers no file channels")
+	var maps := {}
+	for channel in Source.CHANNELS:
+		maps[channel] = solid(Vector2i(8, 4), chosen_source.sample(channel, Vector2.ZERO, false), Image.FORMAT_RF if channel == &"heightmap" else (Image.FORMAT_R8 if channel in Source.SCALAR_CHANNELS else Image.FORMAT_RGBA8))
+	chosen_source = Source.create(Color.WHITE, 1.0, 1.0, maps)
+	panel.chosen.source = chosen_source
+	panel._sphere_key = ""
+	panel._update_preview()
 	panel.preview_mode.select(3)
 	panel.preview_mode.item_selected.emit(3)
 	check(not panel.selected_preview.visible and panel.channel_preview.visible and panel.scale_x.is_visible_in_tree(), "channel replaces sphere while placement settings remain visible")
@@ -286,12 +316,12 @@ func dock_workflow() -> void:
 	panel._update_preview()
 	check(panel.channel_preview.texture == channel_texture, "unchanged channel previews reuse their texture")
 	check(dock._material_channel == &"albedo" and dock._canvas.get_display_image_reference().get_data() == before, "channel inspection leaves 2D canvas unchanged")
-	check(panel.preview_mode.item_count == 7, "preview dropdown contains sphere and all six channels")
+	check(panel.preview_mode.item_count == 7, "preview dropdown contains all six assigned texture channels")
 	for index in [4, 5, 6]:
 		panel.preview_mode.select(index)
 		panel.preview_mode.item_selected.emit(index)
 		var channel_name: StringName = panel.preview_mode.get_selected_metadata()
-		check(channel_name in [&"normal", &"ao", &"heightmap"] and panel.channel_preview.texture.get_image().get_pixel(0, 0) == chosen_source.sample(channel_name, Vector2.ZERO, false), "detail dropdown shows the selected material channel")
+		check(channel_name in [&"normal", &"ao", &"heightmap"] and panel.channel_preview.texture.get_image().get_pixel(0, 0).r == chosen_source.sample(channel_name, Vector2.ZERO, false).r, "detail dropdown shows the selected material channel")
 	panel.preview_mode.select(0)
 	panel.preview_mode.item_selected.emit(0)
 	check(panel.selected_preview.visible and not panel.channel_preview.visible and panel.selected_preview.pending.metallic == 1.0, "switching back restores the sphere in the same preview area")

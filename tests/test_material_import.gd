@@ -2,6 +2,7 @@ extends SceneTree
 const Importer := preload("res://addons/GDDraw/gddraw_material_import.gd")
 const Library := preload("res://addons/GDDraw/gddraw_material_library.gd")
 const Editor := preload("res://addons/GDDraw/gddraw_material_editor.gd")
+const MaterialPanel := preload("res://addons/GDDraw/gddraw_material_panel.gd")
 var assertions := 0
 var failures := 0
 var folder: String
@@ -58,7 +59,41 @@ func _run() -> void:
 	check(group.name == "Copper" and group.ignored.size() == 1, "derive name and report unsupported emission map")
 	var imported := Importer.load_set(group, assignments(group))
 	check(imported.ok and imported.material.metallic_texture != null and imported.material.roughness == 1 and imported.material.metallic == 1, "maps populate with nonzero scalar multipliers")
-	check(imported.message.contains("Emission") and imported.material.normal_enabled and imported.material.ao_enabled and imported.material.heightmap_enabled, "normal, AO, height imported while unsupported maps are visible in review")
+	check(imported.message.contains("Emission") and imported.material.normal_enabled and imported.material.ao_enabled and Library.Source.HeightMap.has_height(imported.material) and not imported.material.heightmap_enabled, "normal, AO, height imported with parallax off while unsupported maps are visible in review")
+	var texture_folder := folder.path_join("downloaded")
+	for suffix in ["BaseColor", "Roughness", "Metallic", "Normal", "AO", "Height"]:
+		write(texture_folder.path_join("textures/Stone_" + suffix + "_2K.png"), pixels(Color.GRAY).save_png_to_buffer())
+	write(texture_folder.path_join("asset.blend"), "packed blend placeholder".to_utf8_buffer())
+	var folder_set := Importer.discover(PackedStringArray([texture_folder]))
+	check(folder_set.ok and folder_set.sets.size() == 1 and assignments(folder_set.sets[0]).size() == 6, "folder recursively detects all six maps alongside unrelated blend file")
+	check(Importer.discover(PackedStringArray([ProjectSettings.globalize_path(texture_folder)])).ok, "absolute folder from native file browser is accepted")
+	check(Importer.discover(PackedStringArray([source])).sets.size() == 3, "folder keeps multiple materials and resolutions separate")
+	var packed_folder := folder.path_join("packed")
+	write(packed_folder.path_join("asset.blend"), "packed blend placeholder".to_utf8_buffer())
+	var packed_only := Importer.discover(PackedStringArray([packed_folder]))
+	check(not packed_only.ok and packed_only.message.contains("Blend"), "damaged blend-only folder reports that it cannot be read")
+	var panel := MaterialPanel.new()
+	root.add_child(panel)
+	panel.drop_sources(PackedStringArray([packed_folder]))
+	await wait_task(panel.editor.task)
+	for frame in 4: await process_frame
+	check(panel.editor.notice.visible and panel.editor.notice.text.contains("Blend"), "failed folder import displays the read error")
+	check(panel.editor.size.y <= 650 and panel.editor.preview_surface.get_global_rect().end.y < panel.editor.size.y, "first-open import error keeps preview and buttons within compact dialog")
+	panel.editor.hide()
+	var payload := {"type": "files_and_dirs", "files": PackedStringArray([texture_folder + "/"])}
+	check(panel._can_drop_data(Vector2.ZERO, payload), "Godot directory drag accepted including trailing slash")
+	check(not panel.can_drop_sources(PackedStringArray([texture_folder, source])), "multiple folder drops rejected before opening importer")
+	panel._drop_data(Vector2.ZERO, payload)
+	await wait_task(panel.editor.task)
+	check(panel.editor.visible and panel.editor.textures.size() == 6 and panel.editor.import_sources == PackedStringArray([texture_folder]), "folder drop opens new material and imports maps with original folder provenance")
+	check(not panel.can_drop_sources(PackedStringArray([source])), "second drop cannot overwrite an open editor draft")
+	panel.editor.hide()
+	panel.drop_sources(PackedStringArray([ProjectSettings.globalize_path(texture_folder)]))
+	await wait_task(panel.editor.task)
+	check(panel.editor.visible and panel.editor.textures.size() == 6, "native absolute folder drop follows same import workflow")
+	panel.editor.hide()
+	panel.queue_free()
+	await process_frame
 	var detail_pack := folder.path_join("broken_wall.zip")
 	zip(detail_pack, {"broken_wall_diff_4k.jpg": pixels(Color.GRAY).save_jpg_to_buffer(), "broken_wall_nor_gl_4k.jpg": pixels(Color(0.8, 0.3, 1)).save_jpg_to_buffer(), "broken_wall_nor_dx_4k.jpg": pixels(Color(0.8, 0.7, 1)).save_jpg_to_buffer(), "broken_wall_ao_4k.jpg": pixels(Color(0.2, 0.2, 0.2)).save_jpg_to_buffer(), "broken_wall_disp_4k.jpg": pixels(Color.GRAY).save_jpg_to_buffer(), "broken_wall_rough_4k.jpg": pixels(Color.GRAY).save_jpg_to_buffer()})
 	var detail_sets := Importer.discover(PackedStringArray([detail_pack]))
@@ -66,7 +101,7 @@ func _run() -> void:
 	var detail_group: Dictionary = detail_sets.sets[0]
 	check(detail_group.maps.normal.size() == 1 and detail_group.maps.normal[0].normal_convention == "gl", "OpenGL normal preferred over DirectX alternate")
 	var detail := Importer.load_set(detail_group, assignments(detail_group))
-	check(detail.ok and detail.material.normal_enabled and detail.material.ao_enabled and detail.material.heightmap_enabled and detail.material.heightmap_scale == 5.0, "Broken Wall imports normal, AO and displacement with conservative default depth")
+	check(detail.ok and detail.material.normal_enabled and detail.material.ao_enabled and not detail.material.heightmap_enabled and Library.Source.HeightMap.has_height(detail.material) and detail.material.heightmap_scale == 5.0, "Broken Wall imports normal, AO and height with parallax off and conservative default depth")
 	var metal_pack := folder.path_join("metal_0084.zip")
 	var metal_files := {}
 	for suffix in ["ao", "color", "height", "metallic", "normal_directx", "normal_opengl", "roughness", "preview"]:
@@ -84,8 +119,74 @@ func _run() -> void:
 	check(metal_group.ignored.size() == 1 and metal_group.candidates.size() == 8, "preview skipped automatically but supported images remain available manually")
 	check(Importer.identify("metal_0084.png").channel.is_empty(), "material name alone is not a metallic map")
 	check(Importer.identify("metal_base_color_4k.png").channel == "albedo" and Importer.identify("metal_base_color_4k.png").name == "Metal", "compound base-color suffix is removed together")
+	var prism_files := {}
+	for suffix in ["albedo", "ambient_occlusion", "displacement_16bit", "metallic", "normal", "roughness"]:
+		prism_files["textures_1k/prismcrest_scale_hide_" + suffix + "_4K.jpg"] = pixels(Color.GRAY).save_jpg_to_buffer()
+	var prism_pack := folder.path_join("prismcrest.zip")
+	zip(prism_pack, prism_files)
+	var prism := Importer.discover(PackedStringArray([prism_pack]))
+	check(prism.ok and prism.sets.size() == 1 and prism.sets[0].name == "Prismcrest Scale Hide", "channel precision suffix does not split Prismcrest into a height-only set")
+	for channel in Library.Source.CHANNELS:
+		check(prism.sets[0].maps[channel].size() == 1, "Prismcrest auto-assigns " + str(channel))
+	var prism_key: String = Importer.identify("prismcrest_scale_hide_albedo_4K.jpg").key
+	for precision in ["8bit", "16_bit", "32-bit", "16bits"]:
+		check(Importer.identify("prismcrest_scale_hide_displacement_" + precision + "_4K.jpg").key == prism_key, "precision spelling remains in the same set: " + precision)
+	check(Importer.identify("16bit_stone_albedo_4K.jpg").name == "16 Bit Stone", "precision-like words in the material name are retained")
+	check(Importer.identify("prismcrest_scale_hide_displacement_16bit_2K.jpg").key != prism_key, "precision handling keeps different resolutions separate")
+	check(Importer.identify("other_scale_hide_displacement_16bit_4K.jpg").key != prism_key, "precision handling keeps different materials separate")
+	prism_files["textures_1k/prismcrest_scale_hide_displacement_8bit_4K.jpg"] = pixels(Color.GRAY).save_jpg_to_buffer()
+	zip(prism_pack, prism_files)
+	var prism_alternatives := Importer.discover(PackedStringArray([prism_pack]))
+	check(prism_alternatives.sets.size() == 1 and prism_alternatives.sets[0].maps.heightmap.size() == 2 and not assignments(prism_alternatives.sets[0]).has(&"heightmap"), "competing precision variants require a choice instead of silently selecting one")
+	var dragon_files := {}
+	var dragon_source := folder.path_join("dragon_source")
+	for suffix in ["height - Copy (2)", "normal", "roughness", "Emission"]:
+		var name: String = "Dragon_Scales_001_" + suffix + ".jpg"
+		dragon_files[name] = pixels(Color.GRAY).save_jpg_to_buffer()
+		write(dragon_source.path_join(name), dragon_files[name])
+	var dragon_pack := folder.path_join("dragon.zip")
+	zip(dragon_pack, dragon_files)
+	var dragon := Importer.discover(PackedStringArray([dragon_pack]))
+	check(dragon.ok and dragon.sets.size() == 1 and dragon.sets[0].name == "Dragon Scales 001", "file-manager copy suffix does not split the material")
+	check(assignments(dragon.sets[0]).size() == 3 and dragon.sets[0].maps.heightmap.size() == 1 and dragon.sets[0].maps.normal.size() == 1 and dragon.sets[0].maps.roughness.size() == 1, "Dragon pack auto-assigns its three supported maps")
+	check(dragon.sets[0].ignored.size() == 1 and dragon.sets[0].maps.albedo.is_empty() and dragon.sets[0].maps.metallic.is_empty() and dragon.sets[0].maps.ao.is_empty(), "emission remains unsupported and missing channels remain empty")
+	check(Importer.discover(PackedStringArray([dragon_source.path_join("Dragon_Scales_001_normal.jpg")])).sets[0].maps.heightmap.size() == 1, "single-image import finds copied sibling map without renaming it")
+	var dragon_key: String = Importer.identify("Dragon_Scales_001_normal.jpg").key
+	for suffix in [" - Copy", " - Copy (2)", "_copy_2", " (2)", "_16bit - Copy (2)"]:
+		for channel in ["albedo", "roughness", "metallic", "normal", "ao", "height"]:
+			check(Importer.identify("Dragon_Scales_001_" + channel + suffix + ".jpg").key == dragon_key, "shared suffix normalization for " + channel + suffix)
+	check(Importer.identify("Copy (2)_Stone_normal.jpg").name == "Copy (2) Stone", "copy-like words before the channel remain part of the material name")
+	check(Importer.identify("Dragon_Scales_002_height - Copy (2).jpg").key != dragon_key, "copy normalization retains material numbers")
+	check(Importer.identify("Dragon_Scales_001_height_1001.jpg").key != dragon_key, "copy normalization does not discard bare numeric or tile suffixes")
+	dragon_files["Dragon_Scales_001_height.jpg"] = pixels(Color.GRAY).save_jpg_to_buffer()
+	zip(dragon_pack, dragon_files)
+	var dragon_duplicates := Importer.discover(PackedStringArray([dragon_pack]))
+	check(dragon_duplicates.sets.size() == 1 and dragon_duplicates.sets[0].maps.heightmap.size() == 2 and not assignments(dragon_duplicates.sets[0]).has(&"heightmap"), "original and copied height maps require explicit choice")
+	var scratched_pack := folder.path_join("scratched_metal.zip")
+	var scratched_files := {}
+	var scratched_prefix := "Metal_Base_Scratched_001_SD/Metal_Base_Scratched_001_"
+	for suffix in ["basecolor", "roughness", "metallic", "normal", "ambientOcclusion", "height"]:
+		scratched_files[scratched_prefix + suffix + ".png"] = pixels(Color.GRAY).save_png_to_buffer()
+	scratched_files["Metal_Base_Scratched_001_SD/Material_2001.png"] = pixels(Color.RED).save_png_to_buffer()
+	zip(scratched_pack, scratched_files)
+	var scratched := Importer.discover(PackedStringArray([scratched_pack]))
+	check(scratched.ok and scratched.sets.size() == 2 and scratched.sets[0].name == "Metal Base Scratched 001", "recognized texture set is preferred over alphabetically earlier reference image")
+	for channel in Library.Source.CHANNELS:
+		check(scratched.sets[0].maps[channel].size() == 1, "scratched-metal filenames auto-assign " + str(channel))
+	check(scratched.sets[1].assumed_albedo and scratched.sets[0].candidates.size() == 7, "unclassified reference image remains available without taking over the texture set")
 	var review := Editor.new()
 	root.add_child(review)
+	review._import_sets = dragon.sets
+	review._select_import_set(0)
+	for channel in Library.Source.CHANNELS:
+		check(review.import_channels[channel].selected == (1 if channel in [&"heightmap", &"normal", &"roughness"] else 0), "Dragon review defaults match the available " + str(channel) + " map")
+	review._import_sets = dragon_duplicates.sets
+	review._select_import_set(0)
+	check(review.import_channels[&"heightmap"].selected == 0 and review.import_channels[&"normal"].selected == 1, "duplicate review leaves height unassigned while retaining the normal default")
+	review._import_sets = scratched.sets
+	review._select_import_set(0)
+	for channel in Library.Source.CHANNELS:
+		check(review.import_channels[channel].selected == 1 and review.import_channels[channel].get_selected_metadata().label.begins_with(scratched_prefix), "default review assigns matching scratched-metal " + str(channel))
 	review._import_sets = metal_found.sets
 	review._select_import_set(0)
 	for channel in Library.Source.CHANNELS:
@@ -185,8 +286,8 @@ func _run() -> void:
 	Library._rollback_new(failed, [partial], "Simulated write failure")
 	check(not DirAccess.dir_exists_absolute(failed) and FileAccess.file_exists(saved.path), "rollback removes only the newly owned partial output")
 	var library := Library.new()
-	library.scan(folder.path_join("library"), folder.path_join("absent"))
-	check(library.entries.size() == 3 and library.entries[2].path == saved.path, "recursive library discovers folder-based material")
+	library.scan(folder.path_join("library"))
+	check(library.entries.size() == 1 and library.entries[0].path == saved.path, "recursive library discovers folder-based material")
 	var editor := Editor.new()
 	root.add_child(editor)
 	editor.popup_centered(Vector2i(760, 540))
@@ -226,7 +327,8 @@ func _run() -> void:
 	editor._accept_import_set()
 	await wait_task(editor.task)
 	check(editor.textures.has(&"albedo"), "review accepts an explicit ambiguous-map choice")
-	check(editor.size.y <= 600, "import review does not expand main dialog beyond usable height")
+	# Source and save-location rows must fit within the normal 650px editor.
+	check(editor.size.y <= 650, "import review does not expand main dialog beyond usable height")
 	editor.hide()
 	check(FileAccess.get_file_as_bytes(albedo) == pixels(Color(0.8, 0.2, 0.1)).save_png_to_buffer(), "import and review preserve original files")
 	check(not DirAccess.dir_exists_absolute(folder.path_join("library/copper")), "canceling creation writes no material")

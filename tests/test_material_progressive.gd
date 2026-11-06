@@ -3,6 +3,16 @@ const Library := preload("res://addons/GDDraw/gddraw_material_library.gd")
 const Archive := preload("res://addons/GDDraw/gddraw_material_archive.gd")
 var folder := ""
 
+class ProgressiveDock extends ResponsiveDock:
+	var provisional_builds := 0
+	var detail_builds := []
+	func _build_material_refinement(id: String, key: String) -> Dictionary:
+		var result := super._build_material_refinement(id, key)
+		if not result.is_empty():
+			detail_builds.append([id, key])
+			if not MaterialExport.loading_message(result.target.nodes).is_empty(): provisional_builds += 1
+		return result
+
 func _run() -> void:
 	folder = "res://progressive_fixture/run_%d" % Time.get_ticks_usec()
 	DirAccess.make_dir_recursive_absolute(folder)
@@ -51,7 +61,7 @@ func progressive_paint() -> void:
 		object.mesh = mesh(texture(64))
 		object.position.x = i * 3
 		hierarchy.add_child(object)
-	var dock := ResponsiveDock.new()
+	var dock := ProgressiveDock.new()
 	root.add_child(dock)
 	await process_frame
 	dock._begin_3d_layer_session(Discovery.new().discover([hierarchy], Discovery.Scope.SELECTED_HIERARCHY), false, false)
@@ -65,6 +75,7 @@ func progressive_paint() -> void:
 	var first = panel.chosen.source
 	check(first.is_loading() and first.has_image(&"albedo") and not first.has_image(&"normal"), "albedo is usable before detail readback starts")
 	check(first.get_displacement().is_empty(), "partial source does not enable heightless displacement")
+	check(preload("res://addons/GDDraw/gddraw_displacement_warning.gd").selected_settings(panel.chosen).get("amount") == 0.08, "partial selection retains authored displacement for pre-stroke advice")
 	dock._canvas.brush_size = 4
 	dock._canvas.brush_touch_pixels = true
 	dock._canvas.pixel_perfect = true
@@ -83,6 +94,9 @@ func progressive_paint() -> void:
 	dock._on_3d_paint_uv_finished()
 	panel._choose(0)
 	check(not panel.selection_loading and panel.chosen.source == first, "switch back reuses in-flight albedo immediately")
+	for frame in 5: await process_frame
+	check(dock.provisional_builds == 0 and dock._material_refinement._job == null, "pending source strokes never snapshot or bake provisional details")
+	check(dock._material_refinement.pending.size() == 2, "both painted targets wait without blocking albedo or source loading")
 	var saved_path := folder.path_join("pending.gddraw")
 	check(not Document.new().save_session(dock._layer_session, saved_path).ok and not FileAccess.file_exists(saved_path), "layer archive cannot persist incomplete maps")
 	var target = dock._layer_session.get_active_target()
@@ -96,17 +110,25 @@ func progressive_paint() -> void:
 	var deadline := Time.get_ticks_msec() + 10000
 	while panel.selection._detail_ready.size() < 2 and Time.get_ticks_msec() < deadline: await process_frame
 	check(panel.selection._detail_ready.size() == 2 and first.is_loading() and callbacks.is_empty(), "converted details and save wait for safe publication")
+	check(not dock._can_start_material_refinement() and dock._material_refinement._job == null, "ready source conversion takes priority over another refinement reader")
+	var builds_before_publication: int = dock.detail_builds.size()
 	check(dock._on_3d_paint_uv_started(hit(dock, bindings[0], Vector2(0.4, 0.4))), "start another stroke before publication")
 	panel.selection.can_publish_details = dock._can_publish_material_details
 	for frame in 3: await process_frame
 	check(first.is_loading() and second.is_loading(), "detail publication waits until the stroke ends")
 	dock._sync_3d_paint_texture()
 	dock._on_3d_paint_uv_finished()
+	var active_before_publication: String = dock._layer_session.active_target_id
 	var before: Array = []
 	for item in dock._layer_session.paint_targets: before.append(item.composite().get_data())
 	await wait_selection(panel, true)
 	await wait_refinement(dock)
 	await process_frame
+	check(dock.provisional_builds == 0, "all progressive refinements consume final source maps")
+	check(dock._can_start_material_refinement(), "source priority releases once ready conversions publish")
+	var final_builds: Array = dock.detail_builds.slice(builds_before_publication)
+	check(final_builds.size() == 2, "two pending painted objects each bake once after their final sources arrive")
+	check(not final_builds.is_empty() and final_builds[0][0] == active_before_publication, "active object receives final detail before the background object")
 	check(callbacks == [true], "save resumes exactly once after source completion")
 	check(first.has_image(&"normal") and not first.get_displacement().is_empty(), "completed source includes detail and displacement")
 	check(not panel.chosen.displacement.is_empty() and not panel.edit_button.disabled, "completed selection retains displacement when saved or edited")

@@ -14,6 +14,8 @@ func check(ok: bool, message: String):
 		push_error(message)
 
 func _run():
+	root.size = Vector2i(1000, 800)
+	root.gui_embed_subwindows = true
 	var image := Image.create_empty(32, 16, false, Image.FORMAT_RF)
 	for y in range(16):
 		for x in range(32): image.set_pixel(x, y, Color(0.2 + 0.2 * x / 31.0, 0, 0))
@@ -57,13 +59,22 @@ func _run():
 	check(not controls.toggle.button_pressed, "fresh import leaves displacement opt-in")
 	controls.toggle.button_pressed = true
 	check(controls.center_displacement.button_pressed and controls.preserve_edges.button_pressed, "first enable defaults to centered height and preserved edges")
+	check(controls.advanced_toggle.visible and not controls.advanced_fields.visible and not controls.edge_warning.visible, "edge protection starts tucked into Advanced without a warning")
+	controls.advanced_toggle.button_pressed = true
+	check(controls.advanced_fields.visible and controls.advanced_fields.is_ancestor_of(controls.preserve_edges) and controls.advanced_fields.is_ancestor_of(controls.edge_width), "Advanced reveals both edge controls")
 	check(not controls.midlevel.editable, "default centering disables manual midlevel")
 	var authored := Adapter.settings(editor.material())
 	check(authored.center_displacement and authored.preserve_edges and editor.material().heightmap_enabled, "new defaults persist with the enabled height map")
 	check(editor.preview._displaced_material.get_shader_parameter("center_displacement") and editor.preview._displaced_material.get_shader_parameter("preserve_edges"), "import preview matches authored defaults")
 	controls.center_displacement.button_pressed = false
 	controls.preserve_edges.button_pressed = false
+	controls.advanced_toggle.button_pressed = false
+	check(controls.edge_warning.visible and not controls.advanced_fields.visible, "unprotected displacement warns even with Advanced collapsed")
+	check(controls.edge_warning.tooltip_text.contains("gaps or spikes"), "warning describes the visible deformation risk")
+	controls.edge_warning.pressed.emit()
+	check(controls.edge_notice.visible and controls.edge_notice.dialog_text == controls.edge_warning.tooltip_text, "warning icon opens its explanation")
 	controls.toggle.button_pressed = false
+	check(not controls.edge_warning.visible and not controls.edge_notice.visible, "disabling displacement clears its warning and open notice")
 	controls.toggle.button_pressed = true
 	check(not controls.center_displacement.button_pressed and not controls.preserve_edges.button_pressed, "toggling again respects explicit opt-outs")
 	controls.load_settings({"enabled": true, "amount": 0.12, "midlevel": 0.6})
@@ -72,13 +83,14 @@ func _run():
 	check(not controls.center_displacement.button_pressed and not controls.preserve_edges.button_pressed and is_equal_approx(controls.midlevel.value, 0.6), "legacy authored settings retain manual displacement")
 	for button: Button in [controls.toggle_info, controls.center_info, controls.edges_info]:
 		check(button.custom_minimum_size == Vector2(20, 20) and not button.tooltip_text.is_empty(), "compact info control explains displacement setting")
-	check(controls.edges_info.tooltip_text.contains("Prepare selected mesh edges"), "edge help explains required mesh preparation")
+	check(controls.edges_info.tooltip_text.contains("Prepare current object"), "edge help explains required mesh preparation")
 	check(editor.info_button.custom_minimum_size == Vector2(20, 20), "import info control is compact")
 	editor.reset_session()
 	editor._populate_import({"material": fresh, "labels": {}})
 	editor.preview.show_material(fresh)
 	controls.toggle.button_pressed = true
 	check(controls.center_displacement.button_pressed and controls.preserve_edges.button_pressed, "new session restores helpful defaults")
+	check(not controls.advanced_toggle.button_pressed and not controls.edge_warning.visible, "new session resets Advanced and its warning")
 	editor.queue_free()
 	# In-place live painting uploads must update the cached mean from CPU pixels.
 	image.fill(Color(0.8, 0, 0))

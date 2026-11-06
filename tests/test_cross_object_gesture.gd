@@ -1,6 +1,6 @@
 extends SceneTree
 
-const Dock := preload("res://addons/GDDraw/gddraw_dock.gd")
+const Dock := preload("res://tests/material_test_dock.gd")
 const Discovery := preload("res://addons/GDDraw/gddraw_3d_layer_discovery.gd")
 const Canvas := preload("res://addons/GDDraw/gddraw_canvas.gd")
 
@@ -133,6 +133,7 @@ func distinct_texture_undo(material_mode := false, start_second := false, second
 	check(accepted, "distinct texture stroke starts on body")
 	dock._on_3d_paint_uv_dragged(hit(dock, b, Vector2(0.625, 0.125)))
 	dock._on_3d_paint_uv_finished()
+	await wait_material_stroke(dock)
 	if material_mode and second_stroke:
 		for frame in range(10): await process_frame
 		for target in dock._layer_session.paint_targets: before[target.target_id] = target.composite().get_data()
@@ -144,6 +145,7 @@ func distinct_texture_undo(material_mode := false, start_second := false, second
 		check(accepted, "second stroke starts on converted body")
 		dock._on_3d_paint_uv_dragged(hit(dock, b, Vector2(0.5, 0.125)))
 		dock._on_3d_paint_uv_finished()
+		await wait_material_stroke(dock)
 	var rebuilds := dock.preview_rebuilds
 	check(editor_selection.get_selected_nodes() == [unrelated], "painting across objects does not select them in an unlinked Godot scene")
 	var after := {}
@@ -237,6 +239,12 @@ func distinct_texture_undo(material_mode := false, start_second := false, second
 	unrelated.free()
 	source.free()
 	await process_frame
+
+func wait_material_stroke(dock) -> void:
+	var deadline := Time.get_ticks_msec() + 60000
+	while dock._material_3d_active and Time.get_ticks_msec() < deadline: await process_frame
+	check(not dock._material_3d_active, "deferred object crossing commits before inspecting history")
+
 
 func hit(dock, binding: Dictionary, uv: Vector2) -> Dictionary:
 	var preview: MeshInstance3D = dock._paint_3d_mesh

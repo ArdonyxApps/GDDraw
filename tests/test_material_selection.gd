@@ -231,7 +231,7 @@ func status_layout() -> void:
 	panel._selection_loading(0)
 	for frame in range(3): await process_frame
 	check(panel.scroll.get_rect() == grid_rect,"loading status never changes the material grid position or height")
-	check(panel.status_footer.position.y >= grid_rect.end.y and panel.description.get_parent() == panel.status_footer,"status is placed in a reserved row below the grid")
+	check(panel.status_footer.position.y >= grid_rect.end.y and panel.status_footer.is_ancestor_of(panel.description),"status is placed in a reserved row below the grid")
 	panel._selection_failed("A long error message ".repeat(20),0)
 	for frame in range(3): await process_frame
 	check(panel.scroll.get_rect() == grid_rect and panel.description.tooltip_text == panel.description.text,"long errors remain in the fixed footer with full text available on hover")

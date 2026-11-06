@@ -3,6 +3,7 @@ class_name GDDrawPaintTarget
 extends RefCounted
 
 const LayerNode := preload("res://addons/GDDraw/gddraw_layer_node.gd")
+const ToolLimits := preload("res://addons/GDDraw/gddraw_tool_limits.gd")
 const MaterialPayload := preload("res://addons/GDDraw/gddraw_material_layer.gd")
 const MaterialCompositor := preload("res://addons/GDDraw/gddraw_material_compositor.gd")
 const MaterialPreview := preload("res://addons/GDDraw/gddraw_material_preview.gd")
@@ -872,21 +873,22 @@ func set_material_placement(node_id: String, scale: Vector2, offset: Vector2, re
 	return _replace_material_payload(node, payload) if payload else false
 
 
-func paint_material_coverage(node_id: String, workspace: Image, region: Rect2i) -> bool:
+func paint_material_coverage(node_id: String, workspace: Image, region: Rect2i, tiles: Dictionary = {}) -> bool:
 	var node = find_node(node_id)
 	if not node or not node.is_material_layer() or is_node_effectively_locked(node_id): return false
 	if not workspace or workspace.get_size() != size or workspace.get_format() != Image.FORMAT_RGBA8 or workspace.is_compressed(): return false
 	var area := region.intersection(Rect2i(Vector2i.ZERO, size))
 	if not area.has_area(): return false
-	var patch := MaterialPreview.coverage(workspace.get_region(area))
-	var payload = node.material_payload.with_coverage_patch(patch, area.position)
-	if not payload: return false
+	var regions := preload("res://addons/GDDraw/gddraw_dirty_regions.gd").regions(size, area, tiles)
+	var patch: Dictionary = node.material_payload.with_workspace_regions(workspace, regions)
+	if patch.is_empty(): return false
 	# Rebuild only changed coverage. Large textured canvases must not resample
 	# every source tile when a short stroke touches one part of the layer.
-	var pixels := material_preview.render_layer(payload, size, area)
 	var image: Image = node.image.duplicate()
-	image.blit_rect(pixels, Rect2i(Vector2i.ZERO, area.size), area.position)
-	node.material_payload = payload
+	for changed_area in patch.regions:
+		var pixels := material_preview.render_layer(patch.payload, size, changed_area)
+		image.blit_rect(pixels, Rect2i(Vector2i.ZERO, changed_area.size), changed_area.position)
+	node.material_payload = patch.payload
 	node.image = image
 	_content_revision += 1
 	return true
@@ -1672,7 +1674,7 @@ func _scale_node_images(node, new_size: Vector2i, interpolation: int) -> void:
 			node.text_recipe.box[i] = roundi(float(node.text_recipe.box[i]) * (scale.x if i % 2 == 0 else scale.y))
 		node.text_recipe.box[2] = maxi(1, int(node.text_recipe.box[2]))
 		node.text_recipe.box[3] = maxi(1, int(node.text_recipe.box[3]))
-		node.text_recipe.font_size = clampi(roundi(float(node.text_recipe.font_size) * scale.y), 1, 512)
+		node.text_recipe.font_size = clampi(roundi(float(node.text_recipe.font_size) * scale.y), 1, ToolLimits.MAX_TEXT_SIZE)
 		node.image = preload("res://addons/GDDraw/gddraw_text_recipe.gd").render(node.text_recipe, next_layer_size, node.text_mask)
 	if node.is_gradient_layer():
 		for key in ["start", "end"]:

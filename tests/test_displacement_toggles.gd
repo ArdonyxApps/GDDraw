@@ -24,7 +24,7 @@ func _run():
 	panel.size = Vector2(420, 580)
 	var settings := Settings.new()
 	panel.configure(settings)
-	check(panel.displacement_previews and panel.grid.displacement_enabled and panel.selected_preview.displacement_enabled, "library displacement defaults on for grid and selected sphere")
+	check(panel.displacement_previews and panel.grid.displacement_enabled and not panel.selected_preview.displacement_enabled, "library visibility defaults on without inventing displacement for an empty preview")
 	var generation: int = panel.grid.generation
 	panel._menu_action(4)
 	check(not panel.displacement_previews and not panel.grid.displacement_enabled and not panel.selected_preview.displacement_enabled, "menu disables both library previews")
@@ -35,7 +35,6 @@ func _run():
 	panel._menu_action(4)
 	check(panel.menu.get_popup().is_item_checked(panel.menu.get_popup().get_item_index(4)), "menu check reflects current setting")
 	check(not panel.displacement_controls.toggle.visible, "legacy text toggle remains hidden")
-	check(panel.displacement_button.disabled, "quick toggle disabled without a height map")
 	var material := StandardMaterial3D.new()
 	var heights := Image.create_empty(64, 32, false, Image.FORMAT_R8)
 	for y in range(32):
@@ -48,25 +47,33 @@ func _run():
 	material.albedo_color = Color(0.6, 0.25, 0.08)
 	panel.chosen = MaterialPanel.Library.resolve(material)
 	panel.chosen["name"] = "Height"
+	panel.settings_button.button_pressed = true
+	check(not panel.selected_preview.displacement_enabled and panel.selected_preview.sphere.material_override is StandardMaterial3D, "height-only material uses parallax and cannot enable displacement through a display toggle")
+	panel._menu_action(4)
+	panel._menu_action(4)
+	check(not panel.selected_preview.displacement_enabled, "show displacement leaves parallax-only material geometry unchanged")
+	var authored := {"enabled": true, "amount": 0.08, "midlevel": 0.5, "preserve_edges": false}
+	Adapter.attach(material, authored)
+	panel.chosen = MaterialPanel.Library.resolve(material)
+	panel.chosen["name"] = "Displaced"
+	panel._update_preview()
 	var source = panel.chosen.source
 	var fingerprint: String = source.get_fingerprint()
 	panel.settings_button.button_pressed = true
-	check(not panel.displacement_button.disabled and panel.displacement_button.button_pressed, "height sphere enables quick toggle and reflects menu state")
-	check(panel.displacement_button.get_index() == 0 and panel.displacement_button.get_parent() == panel.zoom, "quick toggle sits beside zoom controls")
-	panel.displacement_button.button_pressed = false
-	check(not panel.grid.displacement_enabled and not panel.selected_preview.displacement_enabled, "quick toggle disables sphere and thumbnail displacement")
-	check(not panel.menu.get_popup().is_item_checked(panel.menu.get_popup().get_item_index(4)) and not settings.values.material_displacement_previews, "quick toggle updates menu and persisted preference")
+	check(panel.selected_preview.displacement_enabled, "authored displacement is shown by default")
 	panel._menu_action(4)
-	check(panel.displacement_button.button_pressed and panel.displacement_button.icon.resource_path.ends_with("mountain_1.svg"), "menu restores quick toggle and active icon")
+	check(not panel.grid.displacement_enabled and not panel.selected_preview.displacement_enabled, "menu disables sphere and thumbnail displacement")
+	check(not panel.menu.get_popup().is_item_checked(panel.menu.get_popup().get_item_index(4)) and not settings.values.material_displacement_previews, "menu updates its check and persisted preference")
+	panel._menu_action(4)
+	check(panel.selected_preview.displacement_enabled, "menu restores authored displacement preview")
 	panel.preview_mode.select(1)
 	panel._update_preview()
-	check(panel.displacement_button.disabled and panel.displacement_previews, "flat channel disables quick toggle without changing global preference")
+	check(panel.displacement_previews, "flat channel inspection preserves visibility preference")
 	panel.preview_mode.select(0)
 	panel._update_preview()
-	check(not panel.displacement_button.disabled, "returning to sphere restores quick toggle")
-	check(source.get_fingerprint() == fingerprint and source.get_displacement().is_empty(), "preview toggles preserve saved source and displacement settings")
+	check(panel.selected_preview.displacement_enabled, "returning to sphere restores authored displacement")
+	check(source.get_fingerprint() == fingerprint and source.get_displacement() == authored, "preview toggles preserve saved source and displacement settings")
 	panel._choose(0, false)
-	check(panel.displacement_button.disabled, "switching to a plain material disables quick toggle")
 	panel.settings_button.button_pressed = false
 	var path := "res://toggle-material.tres"
 	ResourceSaver.save(material, path)
@@ -83,7 +90,18 @@ func _run():
 		panel._menu_action(4)
 		await wait_grid(panel.grid)
 		check(panel.grid.cache[0].get_image().get_data() == on.get_data(), "rapid toggles end with the latest requested preview")
-		check(panel.grid._renderer._sphere.displacement_enabled, "shared renderer receives the current preference")
+		check(panel.grid._renderer.displacement_enabled, "shared renderer receives the current preference even when reusing a cached thumbnail")
+		var parallax: StandardMaterial3D = material.duplicate()
+		Adapter.attach(parallax, {})
+		var parallax_path := "res://toggle-parallax.tres"
+		ResourceSaver.save(parallax, parallax_path)
+		panel.grid.set_entries([{"name": "Parallax", "path": parallax_path}])
+		await wait_grid(panel.grid)
+		var parallax_on: Image = panel.grid.cache[0].get_image()
+		check(not panel.grid._renderer._sphere.displacement_enabled, "thumbnail renderer does not invent displacement for height-only material")
+		panel._menu_action(4)
+		await wait_grid(panel.grid)
+		check(parallax_on.get_data() == panel.grid.cache[0].get_image().get_data(), "preview visibility has no geometry effect on parallax-only thumbnail")
 	panel.queue_free()
 	await process_frame
 	# Use the actual dock surface assignment so the toggle covers imported and
@@ -98,9 +116,7 @@ func _run():
 	dock._paint_3d_view = dock._create_3d_paint_view()
 	dock._canvas_3d_host.add_child(dock._paint_3d_view)
 	dock._build_canvas_view_controls()
-	var button: Button = dock._preview_3d_displacement_button
-	check(button.button_pressed, "viewport toggle defaults on")
-	check(button.get_parent() == dock._preview_3d_grid_button.get_parent() and button.get_index() + 1 == dock._preview_3d_grid_button.get_index(), "viewport toggle sits directly left of the grid")
+	check(dock._preview_3d_displacement, "viewport displacement visibility defaults on")
 	var mesh := MeshInstance3D.new()
 	var sphere := SphereMesh.new()
 	sphere.radial_segments = 128
@@ -109,23 +125,24 @@ func _run():
 	dock._paint_3d_root.add_child(mesh)
 	dock._paint_3d_mesh = mesh
 	dock._paint_3d_material = material
-	dock._apply_3d_target_preview_materials(mesh, {"preview_surface_slots": [0]}, material)
+	dock._apply_3d_target_preview_materials(mesh, {"preview_surface_slots": [0], "skeleton_pose_baked": false, "source_node": null}, material)
 	var controller = mesh.get_node("DisplacementPreview")
 	var displayed: ShaderMaterial = mesh.get_surface_override_material(0)
-	check(displayed is ShaderMaterial, "viewport uses displacement for height-enabled materials")
+	check(displayed is ShaderMaterial and displayed.get_shader_parameter("amount") == authored.amount, "viewport uses the saved displacement amount")
 	check(mesh.mesh == sphere and dock._paint_3d_material == material, "render switch preserves CPU mesh and material used for painting/export")
 	var context := MeshInstance3D.new()
 	context.mesh = sphere
 	dock._paint_3d_root.add_child(context)
 	dock._paint_3d_context_meshes.append(context)
-	dock._apply_3d_target_preview_materials(context, {"preview_surface_slots": [0]}, material)
+	dock._apply_3d_target_preview_materials(context, {"preview_surface_slots": [0], "skeleton_pose_baked": false, "source_node": null}, material)
 	dock._set_3d_preview_displacement(false)
 	check(mesh.get_surface_override_material(0) == material and context.get_surface_override_material(0) == material, "off restores original materials on active and context objects")
-	check(mesh.extra_cull_margin == 0.0 and not button.button_pressed, "off restores bounds and button state")
+	check(mesh.extra_cull_margin == 0.0 and not dock._preview_3d_displacement, "off restores bounds and visibility state")
 	dock._set_3d_preview_displacement(true)
 	check(mesh.get_surface_override_material(0) == displayed, "toggle reuses its shader material")
 	# Material updates can change texture references as well as ImageTexture pixels.
 	var replacement := ImageTexture.create_from_image(heights)
+	material.set_meta("gddraw_original_displacement", authored)
 	material.set_meta("gddraw_original_surface", {"heightmap_texture": replacement, "heightmap_enabled": true})
 	material.set_meta("gddraw_original_tint", Color.BLUE)
 	dock._configure_material_surface_preview(material, {"binding": {"material_surface": false}})

@@ -85,6 +85,14 @@ func cancel() -> void:
 	_pending = {}
 	if _job: _job.cancel()
 
+## A membership-only library refresh can move the current tile while its load
+## is still pending. Keep callbacks aligned without restarting unchanged work.
+func remap_index(index: int) -> void:
+	if requested.is_empty(): return
+	requested["index"] = index
+	for work in [_pending, _active]:
+		if work.get("generation", -1) == _generation: work["index"] = index
+
 func clear_cache() -> void:
 	cache.clear()
 	_resident.clear()
@@ -179,9 +187,10 @@ func _process(_delta: float) -> void:
 		_material = Library.Displacement.standard(resource)
 		_active["name"] = resource.resource_name if not resource.resource_name.is_empty() else _active.entry.name
 		for channel in Source.CHANNELS:
-			if channel in [&"normal", &"ao", &"heightmap"] and not _material.get(str(channel) + "_enabled"): continue
+			if channel in [&"normal", &"ao"] and not _material.get(str(channel) + "_enabled"): continue
+			if channel == &"heightmap" and not Source.HeightMap.has_height(_material): continue
 			if _material.get(str(channel) + "_texture"): _channels.append(channel)
-		_active["partial"] = progressive and _detail_count() < 4 and _channels.any(func(channel): return channel != &"albedo")
+		_active["partial"] = progressive and not _active.entry.get("require_full_detail", false) and _detail_count() < 4 and _channels.any(func(channel): return channel != &"albedo")
 		if _active.partial:
 			_channels.clear()
 			if _material.albedo_texture: _channels.append(&"albedo")
@@ -200,7 +209,8 @@ func _process(_delta: float) -> void:
 		_material = _active.entry.prepared_material
 		_active["name"] = _active.entry.name
 		for channel in Source.CHANNELS:
-			if channel in [&"normal", &"ao", &"heightmap"] and not _material.get(str(channel) + "_enabled"): continue
+			if channel in [&"normal", &"ao"] and not _material.get(str(channel) + "_enabled"): continue
+			if channel == &"heightmap" and not Source.HeightMap.has_height(_material): continue
 			if _material.get(str(channel) + "_texture"): _channels.append(channel)
 		return
 	# Independent dependencies prevent an edited texture's old cached resource
@@ -230,6 +240,7 @@ func _finish(result: Dictionary) -> void:
 	last_timings["cpu_ms"] = (Time.get_ticks_usec() - int(active.cpu_started)) / 1000.0
 	last_timings["total_ms"] = (Time.get_ticks_usec() - int(active.started)) / 1000.0
 	if active.get("partial", false):
+		result["authored_displacement"] = Library.Displacement.settings(active.full_material)
 		var ticket := PendingSource.new()
 		result.source._fingerprint = "pending:%d" % ticket.get_instance_id()
 		ticket.current = result.source
@@ -305,6 +316,9 @@ func _detail_count() -> int:
 
 func details_busy() -> bool:
 	return _detail_count() > 0
+
+func has_ready_details() -> bool:
+	return not _detail_ready.is_empty()
 
 func _release_active() -> void:
 	_active = {}

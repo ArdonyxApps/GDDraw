@@ -398,6 +398,32 @@ func activate_target(target_id: String) -> bool:
 	return layer_session != null and texture_sessions.has(target_id) and layer_session.activate_target(target_id)
 
 
+func update_prepared_source_binding(entry: Dictionary, source: Node3D, scene: Node) -> void:
+	var target_id: String = entry.target_id
+	var descriptor: Dictionary = entry.descriptor
+	var old_source_key: String = descriptor.get("source_key", "")
+	var source_key := str(source.get_path())
+	var relative_path := str(scene.get_path_to(source)) if scene else ""
+	var updates := {"source_key": source_key, "source_relative_path": relative_path, "source_class": source.get_class(), "material_slot": entry.session.material_slot}
+	for key in updates: descriptor[key] = updates[key]
+	descriptor["source_node"] = source
+	descriptor["group_key"] = source_key
+	if entry.is_primary:
+		target_descriptors[target_id] = descriptor
+	var paint_target = layer_session.get_target(target_id)
+	if paint_target:
+		for saved in paint_target.binding.get("members", []):
+			if saved.get("key", "") == entry.binding_key:
+				for key in updates: saved[key] = updates[key]
+		if entry.is_primary:
+			for key in updates: paint_target.binding[key] = updates[key]
+	for group in layer_session.object_groups:
+		if group.get("source_key", "") == old_source_key:
+			group["source_key"] = source_key
+			group["source_class"] = source.get_class()
+	_target_dirty_cache.erase(target_id)
+
+
 func route_binding(binding_key: String) -> bool:
 	if not layer_session:
 		return false

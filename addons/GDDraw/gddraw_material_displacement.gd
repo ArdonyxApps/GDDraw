@@ -9,9 +9,12 @@ const LEGACY_SHADER_V4 := preload("res://addons/GDDraw/gddraw_material_displacem
 const Center := preload("res://addons/GDDraw/gddraw_displacement_center.gd")
 const CURRENT_VERSION := 5
 const DEFAULT_AMOUNT := 0.08
+const ToolLimits := preload("res://addons/GDDraw/gddraw_tool_limits.gd")
 const HeightMap := preload("res://addons/GDDraw/gddraw_height_map.gd")
 static var _variants := {}
 const SETTINGS := "gddraw_displacement"
+const DISABLED := "gddraw_displacement_disabled"
+const SUSPENDED_SETTINGS := "gddraw_suspended_displacement"
 const VERSION := "gddraw_displacement_version"
 const SURFACE := "gddraw_displacement_surface"
 
@@ -24,7 +27,7 @@ static func valid_settings(value: Dictionary) -> bool:
 	if not value.get("center_displacement", false) is bool: return false
 	var width = value.get("edge_width", 0.03)
 	if not width is float or not is_finite(width) or width < 0.001 or width > 0.5: return false
-	return value.get("enabled") == true and value.get("amount") is float and is_finite(value.amount) and value.amount >= 0.0 and value.amount <= 0.4 and value.get("midlevel") is float and is_finite(value.midlevel) and value.midlevel >= 0.0 and value.midlevel <= 1.0
+	return value.get("enabled") == true and value.get("amount") is float and is_finite(value.amount) and value.amount >= 0.0 and value.amount <= ToolLimits.MAX_DISPLACEMENT and value.get("midlevel") is float and is_finite(value.midlevel) and value.midlevel >= 0.0 and value.midlevel <= 1.0
 
 static func attach(material: StandardMaterial3D, value: Dictionary) -> void:
 	if value.is_empty():
@@ -58,7 +61,7 @@ static func standard(resource: Resource) -> StandardMaterial3D:
 	for channel in ["albedo", "roughness", "metallic", "normal", "ao"]:
 		result.set(channel + "_texture", resource.get_shader_parameter(channel + "_map"))
 	result.heightmap_texture = resource.get_shader_parameter("height_map")
-	result.heightmap_enabled = result.heightmap_texture != null
+	HeightMap.set_parallax(result, HeightMap.parallax_enabled(authored))
 	for pair in [["albedo_color", "albedo_color"], ["roughness", "roughness_value"], ["metallic", "metallic_value"], ["metallic_specular", "specular_value"], ["normal_enabled", "use_normal"], ["normal_scale", "normal_strength"], ["ao_enabled", "use_ao"], ["ao_light_affect", "ao_light_affect"], ["texture_repeat", "repeat_texture"], ["heightmap_flip_texture", "invert_height"]]:
 		var parameter = resource.get_shader_parameter(pair[1])
 		if parameter != null: result.set(pair[0], parameter)

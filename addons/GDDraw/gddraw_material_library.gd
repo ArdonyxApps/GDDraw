@@ -5,44 +5,27 @@ const Job := preload("res://addons/GDDraw/gddraw_material_job.gd")
 const Source := preload("res://addons/GDDraw/gddraw_material_source.gd")
 const Displacement := preload("res://addons/GDDraw/gddraw_material_displacement.gd")
 const AlbedoTint := preload("res://addons/GDDraw/gddraw_albedo_tint.gd")
+const Paths := preload("res://addons/GDDraw/gddraw_storage_paths.gd")
+const RoughnessMap := preload("res://addons/GDDraw/gddraw_roughness_map.gd")
 const DEFAULT_FOLDER := "res://gddraw/materials"
-const BUNDLED_FOLDER := "res://addons/GDDraw/resources/materials"
 const MAX_FILES := 512
 var entries: Array[Dictionary] = []
 var issues: PackedStringArray = []
 
 
-func scan(folder: String, bundled_folder := BUNDLED_FOLDER) -> void:
+func scan(folder: String, additional_folders := PackedStringArray()) -> void:
 	entries.clear()
 	issues.clear()
-	entries.append({"name": "Matte white", "source": Source.create(), "scale": Vector2.ONE, "offset": Vector2.ZERO, "repeat": true})
-	entries.append({"name": "Polished metal", "source": Source.create(Color(0.65, 0.68, 0.72), 0.18, 1.0), "scale": Vector2.ONE, "offset": Vector2.ZERO, "repeat": true})
 	if not folder.begins_with("res://") or folder.contains(".."):
 		issues.append("Choose a project folder (res://).")
 		return
-	var pending: Array[String] = [folder.trim_suffix("/"), bundled_folder.trim_suffix("/")]
-	var visited := {}
-	var count := 0
-	while not pending.is_empty() and count < MAX_FILES:
-		var path: String = pending.pop_front()
-		if visited.has(path): continue
-		visited[path] = true
-		var directory := DirAccess.open(path)
-		if not directory: continue
-		if FileAccess.file_exists(path.path_join(".gdignore")): continue
-		var files := directory.get_files()
-		files.sort()
-		for file in files:
-			if file.get_extension().to_lower() not in ["tres", "res"]: continue
-			count += 1
-			if count > MAX_FILES: break
-			var resource_path := path.path_join(file)
-			# Discovery lists paths only. Opening the panel must not decode every
-			# texture in a large library or retain hundreds of unused snapshots.
-			entries.append({"name": file.get_basename(), "path": resource_path})
-		for child in directory.get_directories():
-			if not child.begins_with(".") and not directory.is_link(child): pending.append(path.path_join(child))
-	if count >= MAX_FILES: issues.append("Library scan limited to %d resource files." % MAX_FILES)
+	var roots := PackedStringArray([folder])
+	roots.append_array(Paths.unique_search_folders(additional_folders, true))
+	var discovered := Paths.discover_files(roots, PackedStringArray(["tres", "res"]), MAX_FILES)
+	issues.append_array(discovered.warnings)
+	for resource_path in discovered.paths:
+		# Discovery lists paths only; textures load only when selected.
+		entries.append({"name": resource_path.get_file().get_basename(), "path": resource_path})
 
 
 func resolve_entry(index: int) -> Dictionary:
@@ -76,13 +59,15 @@ static func material_from_choice(choice: Dictionary) -> StandardMaterial3D:
 		if channel in [&"roughness", &"metallic"]: material.set(channel, 1.0 if image else source.get_value(channel))
 	material.normal_enabled = material.normal_texture != null
 	material.ao_enabled = material.ao_texture != null
-	Source.HeightMap.configure(material, material.heightmap_texture)
+	Source.HeightMap.configure(material, material.heightmap_texture, source.get_parallax())
 	var scale: Vector2 = choice.get("scale", Vector2.ONE)
 	var offset: Vector2 = choice.get("offset", Vector2.ZERO)
 	material.uv1_scale = Vector3(scale.x, scale.y, 1)
 	material.uv1_offset = Vector3(offset.x, offset.y, 0)
 	material.texture_repeat = choice.get("repeat", true)
 	Displacement.attach(material, choice.get("displacement", source.get_displacement()))
+	RoughnessMap.attach(material, choice.get("roughness_edit", {}))
+	Source.HeightMap.attach_recipe(material, choice.get("height_edit", {}))
 	return material
 
 
@@ -90,7 +75,7 @@ static func save_new(choice: Dictionary, folder: String) -> Dictionary:
 	var pending := prepare_save(choice, folder)
 	return finish_save(pending) if pending.ok else pending
 
-static func prepare_save(choice: Dictionary, folder: String, job = null) -> Dictionary:
+static func prepare_save(choice: Dictionary, folder: String, job = null, output_path := "") -> Dictionary:
 	var paths = preload("res://addons/GDDraw/gddraw_storage_paths.gd")
 	folder = paths.normalize_path(folder)
 	if not paths.is_writable_project_path(folder) or folder.contains(".."):
@@ -101,7 +86,14 @@ static func prepare_save(choice: Dictionary, folder: String, job = null) -> Dict
 	if stem.is_empty() or stem in [".", ".."]: return _error("Enter a valid material name.")
 	var destination := folder.path_join(stem)
 	var path := destination.path_join(stem + ".tres")
-	if FileAccess.file_exists(folder.path_join(stem + ".tres")) or FileAccess.file_exists(destination) or DirAccess.dir_exists_absolute(destination):
+	if not output_path.is_empty():
+		path = paths.normalize_path(output_path)
+		if not paths.is_writable_project_path(path) or path.get_extension().to_lower() != "tres":
+			return _error("Choose a .tres file inside the project, outside addons/GDDraw.")
+		folder = path.get_base_dir()
+		destination = folder.path_join(path.get_file().get_basename() + "_assets")
+		if FileAccess.file_exists(path): return _error("That material file already exists. Choose another filename.")
+	if (output_path.is_empty() and FileAccess.file_exists(folder.path_join(stem + ".tres"))) or FileAccess.file_exists(destination) or DirAccess.dir_exists_absolute(destination):
 		return _error("A material with that filename or folder already exists. Choose another name.")
 	var source = choice.get("source")
 	if not source or not source.is_valid(): return _error("Choose a valid material first.")
@@ -144,6 +136,26 @@ static func prepare_save(choice: Dictionary, folder: String, job = null) -> Dict
 		written.append(texture_path + ".import")
 		if config.save(texture_path + ".import") != OK:
 			return _rollback_new(destination, written, "Could not configure the texture import.")
+	var height_recipe: Dictionary = choice.get("height_edit", {})
+	if not height_recipe.is_empty():
+		var input_path := texture_dir.path_join(Source.HeightMap.INPUT_FILE)
+		written.append(input_path)
+		if not height_recipe.get("image") is Image or Source.HeightMap.save(height_recipe.image, input_path) != OK:
+			return _rollback_new(destination, written, "Could not preserve the height input map.")
+		var config := ConfigFile.new()
+		written.append(input_path + ".import")
+		if config.load(texture_dir.path_join("heightmap.exr.import")) != OK or config.save(input_path + ".import") != OK:
+			return _rollback_new(destination, written, "Could not configure the height input texture.")
+	var recipe: Dictionary = choice.get("roughness_edit", {})
+	if not recipe.is_empty():
+		var input_path := texture_dir.path_join(RoughnessMap.INPUT_FILE)
+		written.append(input_path)
+		if not recipe.get("image") is Image or recipe.image.save_png(input_path) != OK:
+			return _rollback_new(destination, written, "Could not preserve the roughness input map.")
+		var config := ConfigFile.new()
+		written.append(input_path + ".import")
+		if config.load(texture_dir.path_join("roughness.png.import")) != OK or config.save(input_path + ".import") != OK:
+			return _rollback_new(destination, written, "Could not configure the roughness input texture.")
 	if job and job.cancelled():
 		_rollback_new(destination, written, "")
 		return Job.cancellation()
@@ -156,6 +168,8 @@ static func finish_save(pending: Dictionary) -> Dictionary:
 	for channel in Source.CHANNELS:
 		var texture: Texture2D = material.get(str(channel) + "_texture")
 		if texture: texture.take_over_path(pending.destination.path_join("textures").path_join(str(channel) + Source.HeightMap.extension(channel)))
+	RoughnessMap.bind_path(material, pending.destination.path_join("textures"))
+	Source.HeightMap.bind_path(material, pending.destination.path_join("textures"))
 	var output: Material = Displacement.output(material)
 	output.set_meta("gddraw_import_sources", pending.choice.get("import_sources", PackedStringArray()))
 	pending.written.append(pending.path)
@@ -187,7 +201,7 @@ static func validate_settings(material: Resource) -> Dictionary:
 	material = Displacement.standard(material)
 	if not material: return _error("Use StandardMaterial3D or an unmodified GDDraw displacement material.")
 	if not Displacement.valid_settings(Displacement.settings(material)): return _error("Invalid displacement settings.")
-	if not Displacement.settings(material).is_empty() and (not material.heightmap_enabled or not material.heightmap_texture): return _error("Displacement requires a height map.")
+	if not Displacement.settings(material).is_empty() and not Source.HeightMap.has_height(material): return _error("Displacement requires a height map.")
 	if material.get_script() or material.next_pass: return _error("Scripted and multipass materials are unsupported.")
 	if material.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED or material.blend_mode != BaseMaterial3D.BLEND_MODE_MIX:
 		return _error("Use an opaque material with Mix blending.")
@@ -199,7 +213,7 @@ static func validate_settings(material: Resource) -> Dictionary:
 	if material.normal_enabled and not Source.valid_unit(material.normal_scale): return _error("Use normal strength between 0 and 1 for material painting.")
 	if material.ao_enabled and (material.ao_on_uv2 or not is_zero_approx(material.ao_light_affect)):
 		return _error("AO painting requires UV1 and the default ambient-only lighting effect.")
-	if material.heightmap_enabled:
+	if Source.HeightMap.has_height(material):
 		if not is_finite(material.heightmap_scale) or material.heightmap_scale < 0 or material.heightmap_scale > Source.HeightMap.SCALE:
 			return _error("Use height depth between 0 and 16 for material painting.")
 		if material.heightmap_flip_tangent or material.heightmap_flip_binormal:
@@ -215,9 +229,13 @@ static func capture(material: Resource, image_overrides: Dictionary = {}) -> Dic
 	material = Displacement.standard(material)
 	var settings := validate_settings(material)
 	if not settings.ok: return settings
+	settings["displacement_disabled"] = material.get_meta(Displacement.DISABLED, false) == true
+	settings["roughness_invert"] = material.get_meta(RoughnessMap.DRAFT_INVERT, false) == true
+	settings["parallax"] = Source.HeightMap.parallax_enabled(material)
 	var images := {}
 	for channel in Source.CHANNELS:
-		if channel in [&"normal", &"ao", &"heightmap"] and not material.get(str(channel) + "_enabled"): continue
+		if channel in [&"normal", &"ao"] and not material.get(str(channel) + "_enabled"): continue
+		if channel == &"heightmap" and not Source.HeightMap.has_height(material): continue
 		var texture: Texture2D = material.get(str(channel) + "_texture")
 		if not texture: continue
 		var input: Image = image_overrides[channel] if image_overrides.has(channel) else texture.get_image()
@@ -247,6 +265,8 @@ static func resolve_draft(draft: Dictionary, job = null) -> Dictionary:
 	if requested != Vector2i.ZERO and (requested.x <= 0 or requested.y <= 0 or requested.x > Source.MAX_DIMENSION or requested.y > Source.MAX_DIMENSION or requested.x * requested.y > 64 * 1024 * 1024):
 		return _error("Texture dimensions must be positive, at most 16384 per edge, and at most 64 megapixels.")
 	var maps := {}
+	var roughness_edit := {}
+	var height_edit := {}
 	var tint: Color = draft.albedo
 	if not Source.valid_unit(tint.r) or not Source.valid_unit(tint.g) or not Source.valid_unit(tint.b): return _error("HDR albedo is unsupported.")
 	tint.a = 1.0
@@ -269,6 +289,8 @@ static func resolve_draft(draft: Dictionary, job = null) -> Dictionary:
 			var height_size := requested if requested != Vector2i.ZERO else fitted_size(input.get_size(), maximum)
 			if height_size != input.get_size(): input.resize(height_size.x, height_size.y, Image.INTERPOLATE_TRILINEAR)
 			input.clear_mipmaps()
+			if draft.get("height_record", false):
+				height_edit = {"image": input.duplicate(), "depth": float(draft.height_scale), "invert": bool(draft.height_invert), "label": str(draft.get("height_label", "Height input"))}
 			maps[channel] = Source.HeightMap.prepare(input, draft.height_scale, draft.height_invert)
 			timings[str(channel) + "_ms"] = (Time.get_ticks_usec() - started) / 1000.0
 			continue
@@ -293,7 +315,10 @@ static func resolve_draft(draft: Dictionary, job = null) -> Dictionary:
 			timings[str(channel) + "_ms"] = (Time.get_ticks_usec() - started) / 1000.0
 			continue
 		var factor := 1.0 if channel == &"ao" else float(draft[channel])
-		if draft.selectors[channel] == BaseMaterial3D.TEXTURE_CHANNEL_RED and factor == 1.0:
+		var invert: bool = channel == &"roughness" and draft.get("roughness_invert", false) == true
+		if channel == &"roughness" and (invert or draft.get("roughness_record", false)):
+			roughness_edit = {"image": input.duplicate(), "invert": invert, "channel": int(draft.selectors[channel]), "value": factor, "label": str(draft.get("roughness_label", "Roughness input"))}
+		if draft.selectors[channel] == BaseMaterial3D.TEXTURE_CHANNEL_RED and factor == 1.0 and not invert:
 			input.convert(Image.FORMAT_R8)
 			maps[channel] = input
 			timings[str(channel) + "_ms"] = (Time.get_ticks_usec() - started) / 1000.0
@@ -305,15 +330,16 @@ static func resolve_draft(draft: Dictionary, job = null) -> Dictionary:
 		for i in range(output.size()):
 			var value := bytes[i * 4 + clampi(selector, 0, 3)] / 255.0
 			if selector == BaseMaterial3D.TEXTURE_CHANNEL_GRAYSCALE: value = (bytes[i * 4] + bytes[i * 4 + 1] + bytes[i * 4 + 2]) / (3.0 * 255.0)
+			if invert: value = 1.0 - value
 			output[i] = roundi(value * factor * 255.0)
 		maps[channel] = Image.create_from_data(input.get_width(), input.get_height(), false, Image.FORMAT_R8, output)
 		timings[str(channel) + "_ms"] = (Time.get_ticks_usec() - started) / 1000.0
 	var source_started := Time.get_ticks_usec()
-	var source = Source.create(tint, draft.roughness, draft.metallic, maps, 1.0, draft.get("displacement", {}))
+	var source = Source.create(tint, draft.roughness, draft.metallic, maps, 1.0, draft.get("displacement", {}), draft.get("parallax", true))
 	timings["source_ms"] = (Time.get_ticks_usec() - source_started) / 1000.0
 	if not source: return _error("Invalid material values.")
 	if job and job.cancelled(): return Job.cancellation()
-	return {"ok": true, "source": source, "scale": draft.scale, "offset": draft.offset, "repeat": draft.repeat, "displacement": source.get_displacement(), "timings": timings}
+	return {"ok": true, "source": source, "scale": draft.scale, "offset": draft.offset, "repeat": draft.repeat, "displacement": source.get_displacement(), "displacement_disabled": draft.get("displacement_disabled", false), "roughness_edit": roughness_edit, "height_edit": height_edit, "timings": timings}
 
 
 ## A maximum edge length, never an instruction to upscale or make maps square.

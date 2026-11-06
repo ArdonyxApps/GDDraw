@@ -39,6 +39,8 @@ static func finish_update(pending: Dictionary) -> Dictionary:
 	for channel in Library.Source.CHANNELS:
 		var texture: Texture2D = material.get(str(channel) + "_texture")
 		if texture: texture.take_over_path(pending.destination.path_join("textures").path_join(str(channel) + Library.Source.HeightMap.extension(channel)))
+	Library.RoughnessMap.bind_path(material, pending.destination.path_join("textures"))
+	Library.Source.HeightMap.bind_path(material, pending.destination.path_join("textures"))
 	var output: Material = Library.Displacement.output(material)
 	output.set_meta("gddraw_import_sources", pending.choice.get("import_sources", PackedStringArray()))
 	# Publish textures before their referencing resource; all files are complete.

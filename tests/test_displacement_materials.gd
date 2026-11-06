@@ -117,6 +117,7 @@ func library_round_trip() -> void:
 	root.add_child(selection)
 	var result := {}
 	selection.resolved.connect(func(value, _index): result.merge(value))
+	selection.details_resolved.connect(func(_ticket, value): result.merge(value, true))
 	# A regular headless game cannot import newly written PNGs. Exercise threaded
 	# selection with embedded textures here, then real imported files in --reload.
 	var embedded := Displacement.standard(saved.material)
@@ -127,7 +128,7 @@ func library_round_trip() -> void:
 	ResourceSaver.save(Displacement.output(embedded), selection_path)
 	selection.request({"name": "Wall", "path": selection_path}, 0)
 	var deadline := Time.get_ticks_msec() + 10000
-	while result.is_empty() and Time.get_ticks_msec() < deadline: await process_frame
+	while (result.is_empty() or selection.details_busy()) and Time.get_ticks_msec() < deadline: await process_frame
 	check(result.get("ok", false) and result.get("displacement", {}) == choice.displacement, "async library selection supports shader materials")
 	selection.queue_free()
 	await process_frame

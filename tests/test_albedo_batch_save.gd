@@ -48,8 +48,9 @@ func batch_save(shared: bool) -> void:
 	dock._save_3d_batch_dialog.set_plan(rows, true, true, true, directory + "/artwork.gddraw", false)
 	check(dock._validate_3d_batch_save_dialog(), "albedo batch validates")
 	dock._on_3d_batch_save_all_requested()
-	for step in range(30):
+	for step in range(600):
 		dock._advance_3d_batch_save_workflow()
+		await process_frame
 		if dock._batch_texture_save_stage == dock.BatchTextureSaveStage.IDLE: break
 	check(dock._batch_texture_save_stage == dock.BatchTextureSaveStage.IDLE and dock._batch_texture_save_context.get("failures", []).is_empty(), "albedo batch completes all selected outputs")
 	for index in range(objects.size()):
@@ -85,8 +86,9 @@ func batch_save(shared: bool) -> void:
 		rows[0].save_as_destination = rows[0].destination
 		dock._save_3d_batch_dialog.set_plan(rows, true, true, true, directory + "/artwork.gddraw", false)
 		dock._on_3d_batch_save_all_requested()
-		for step in range(30):
+		for step in range(600):
 			dock._advance_3d_batch_save_workflow()
+			await process_frame
 			if dock._batch_texture_save_stage == dock.BatchTextureSaveStage.IDLE: break
 		check(dock._batch_texture_save_context.get("failures", []).is_empty(), "repeat shared-albedo save completes")
 		for object in objects:
@@ -139,8 +141,9 @@ func batch_material_update() -> void:
 				check(rows[index].destination == destination, "both materials remember their update destination")
 		dock._save_3d_batch_dialog.set_plan(rows, true, true, true, directory + "/artwork.gddraw", false)
 		dock._on_3d_batch_save_all_requested()
-		for step in range(30):
+		for step in range(600):
 			dock._advance_3d_batch_save_workflow()
+			await process_frame
 			if dock._batch_texture_save_stage == dock.BatchTextureSaveStage.IDLE: break
 		check(dock._batch_texture_save_context.get("failures", []).is_empty() and not coordinator.is_dirty(), "both material exports finish cleanly")
 		check(dock._last_material_save_timings.materials.size() == 2, "batch captures separate timing records for both materials")

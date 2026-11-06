@@ -17,6 +17,7 @@ var active_id := ""
 var load_error := ""
 var load_warning := ""
 var hidden_bundled: Array = []
+var hidden_sources: Array = []
 var _next_id := 1
 var _disk_bytes := PackedByteArray()
 var _disk_exists := false
@@ -34,6 +35,7 @@ func reload() -> bool:
 		palettes = []
 		_swatch_history.clear()
 		hidden_bundled = []
+		hidden_sources = []
 		active_id = ""
 		_next_id = 1
 		_disk_bytes = PackedByteArray()
@@ -56,6 +58,15 @@ func reload() -> bool:
 	_swatch_history.clear()
 	palettes = json.data.palettes
 	hidden_bundled = json.data.get("hidden_bundled", [])
+	hidden_sources = json.data.get("hidden_sources", [])
+	# Older collections stored absolute paths, including project-owned files.
+	for palette in palettes:
+		if palette.has("source"): palette.source = canonical_source(palette.source)
+		if palette.has("import_sources"):
+			var imports := {}
+			for source in palette.import_sources: imports[canonical_source(source)] = palette.import_sources[source]
+			palette.import_sources = imports
+	for i in hidden_sources.size(): hidden_sources[i] = canonical_source(hidden_sources[i])
 	active_id = json.data.active_id
 	_next_id = int(json.data.next_id)
 	if not active_id.is_empty() and get_palette(active_id).is_empty():
@@ -73,6 +84,10 @@ func get_palette(id: String) -> Dictionary:
 func import_file(source: String) -> Dictionary:
 	var result := Parser.parse_file(source)
 	if not result.ok: return result
+	var canonical := canonical_source(source)
+	for palette in palettes:
+		if palette.get("source", "") == canonical:
+			return select_palette(palette.id)
 	result.palette["source"] = canonical_source(source)
 	result.palette["source_hash"] = FileAccess.get_sha256(source)
 	result.palette["saved_swatches"] = result.palette.swatches.duplicate(true)
@@ -90,7 +105,9 @@ func import_candidate(candidate: Dictionary) -> Dictionary:
 		palette.name = "%s (%d)" % [base_name, suffix]
 		suffix += 1
 	next.append(palette)
-	return _commit(next, palette.id, _next_id + 1)
+	var hidden := hidden_sources.duplicate()
+	hidden.erase(palette.get("source", ""))
+	return _commit(next, palette.id, _next_id + 1, null, false, hidden)
 
 func select_palette(id: String) -> Dictionary:
 	if get_palette(id).is_empty(): return Parser.failure("Palette no longer exists.")
@@ -107,11 +124,14 @@ func remove_palette(id: String) -> Dictionary:
 	var bundled_key: String = next[index].get("bundled_key", "")
 	if bundled_key.is_empty() and is_bundled(next[index]): bundled_key = str(next[index].get("source", "")).get_file().to_lower()
 	if not bundled_key.is_empty() and bundled_key not in next_hidden: next_hidden.append(bundled_key)
+	var hidden := hidden_sources.duplicate()
+	var source: String = next[index].get("source", "")
+	if not source.is_empty() and source not in hidden: hidden.append(source)
 	next.remove_at(index)
 	var next_active := active_id
 	if id == active_id:
 		next_active = str(next[mini(index, next.size() - 1)].id) if not next.is_empty() else ""
-	return _commit(next, next_active, _next_id, next_hidden)
+	return _commit(next, next_active, _next_id, next_hidden, false, hidden)
 
 static func is_bundled(palette: Dictionary) -> bool:
 	return not str(palette.get("bundled_key", "")).is_empty() or canonical_source(str(palette.get("source", ""))).to_lower().begins_with(canonical_source(BUNDLED_FOLDER).to_lower() + "/")
@@ -154,6 +174,10 @@ func _validate(data: Variant) -> String:
 		if not data.hidden_bundled is Array or data.hidden_bundled.size() > MAX_PALETTES * 16: return "Invalid hidden bundled palettes."
 		for key in data.hidden_bundled:
 			if not key is String or key.is_empty() or key.length() > 256: return "Invalid hidden bundled palette identity."
+	if data.has("hidden_sources"):
+		if not data.hidden_sources is Array or data.hidden_sources.size() > MAX_PALETTES * 16: return "Invalid hidden palette sources."
+		for source in data.hidden_sources:
+			if not source is String: return "Invalid hidden palette source."
 	var serial: Variant = data.get("next_id")
 	if not (serial is int or serial is float) or not is_finite(float(serial)) or serial < 1 or serial > 2147483647 or float(serial) != floor(float(serial)): return "Invalid palette ID counter."
 	var ids := {}
@@ -189,9 +213,9 @@ func _validate(data: Variant) -> String:
 				if not swatch is Dictionary or not swatch.get("color") is String or not color_pattern.search(swatch.color) or not swatch.get("name") is String: return "Invalid palette draft snapshot."
 	return ""
 
-func _commit(next: Array, selected: String, serial: int, next_hidden: Variant = null, keep_history := false) -> Dictionary:
+func _commit(next: Array, selected: String, serial: int, next_hidden: Variant = null, keep_history := false, next_sources: Variant = null) -> Dictionary:
 	if not load_error.is_empty(): return Parser.failure(load_error + " Repair or move the collection file before reopening GDDraw.")
-	var data := {"version": VERSION, "palettes": next, "active_id": selected, "next_id": serial, "hidden_bundled": hidden_bundled if next_hidden == null else next_hidden}
+	var data := {"version": VERSION, "palettes": next, "active_id": selected, "next_id": serial, "hidden_bundled": hidden_bundled if next_hidden == null else next_hidden, "hidden_sources": hidden_sources if next_sources == null else next_sources}
 	var error := _validate(data)
 	if not error.is_empty(): return Parser.failure(error)
 	var bytes := JSON.stringify(data).to_utf8_buffer()
@@ -213,6 +237,7 @@ func _commit(next: Array, selected: String, serial: int, next_hidden: Variant = 
 		if not retained: _swatch_history.erase(id)
 	palettes = next
 	hidden_bundled = data.hidden_bundled.duplicate()
+	hidden_sources = data.hidden_sources.duplicate()
 	active_id = selected
 	_next_id = serial
 	_disk_bytes = bytes
@@ -244,7 +269,8 @@ func _replace_file(temporary: String, destination: String) -> Error:
 	return DirAccess.rename_absolute(temporary, destination)
 
 static func canonical_source(source: String) -> String:
-	return ProjectSettings.globalize_path(source).replace("\\", "/").simplify_path()
+	if source.is_empty(): return ""
+	return ProjectSettings.localize_path(ProjectSettings.globalize_path(source).replace("\\", "/").simplify_path())
 
 func new_palette(palette_name: String) -> Dictionary:
 	return import_candidate({"name": palette_name.strip_edges(), "swatches": [], "dirty": true, "unsaved": true})
@@ -379,6 +405,7 @@ func save_palette(destination: String, palette_name: String, as_new := false, ov
 	var localized := ProjectSettings.localize_path(target).to_lower()
 	if localized == "res://addons/gddraw" or localized.begins_with("res://addons/gddraw/"): return Parser.failure("Save palettes outside addons/GDDraw.")
 	var same_source: bool = target == current.get("source", "")
+	if same_source and not FileAccess.file_exists(target): return Parser.failure("Palette source is missing. Locate it or save a copy.")
 	if as_new and same_source: return Parser.failure("Choose a different filename for a new palette.")
 	for other in palettes:
 		if other.id != active_id and other.get("source", "") == target: return Parser.failure("This file belongs to another palette in the collection. Select that palette to overwrite it, or choose a different name.")
@@ -435,19 +462,30 @@ func save_palette(destination: String, palette_name: String, as_new := false, ov
 	return result
 
 func scan_folder(folder: String, bundled := false) -> Dictionary:
+	var files := PackedStringArray()
+	for filename in DirAccess.get_files_at(folder) if DirAccess.dir_exists_absolute(folder) else PackedStringArray():
+		files.append(folder.path_join(filename))
+	files.sort()
+	return _scan_files(files, bundled, folder)
+
+func scan_folders(folders: PackedStringArray) -> Dictionary:
+	var discovered := Paths.discover_files(folders, PackedStringArray(["gddrawpalette", "gpl", "hex", "txt"]))
+	var result := _scan_files(discovered.paths)
+	result.warnings.append_array(discovered.warnings)
+	return result
+
+func _scan_files(files: PackedStringArray, bundled := false, folder := "") -> Dictionary:
 	var warnings: Array[String] = []
 	var selected := active_id
-	if not DirAccess.dir_exists_absolute(folder): return {"ok": true, "warnings": warnings}
 	var credits := _read_attributions(folder) if bundled else {"ok": true, "palettes": {}}
 	if not credits.ok: warnings.append(credits.error + " Existing credits were preserved.")
-	var files := DirAccess.get_files_at(folder)
-	files.sort()
-	for filename in files:
+	for source in files:
+		var filename := source.get_file()
 		if bundled and filename.get_extension().to_lower() != "hex": continue
 		if filename.get_extension().to_lower() not in ["gddrawpalette", "gpl", "hex", "txt"]: continue
 		var bundled_key := filename.to_lower() if bundled else ""
 		if bundled and bundled_key in hidden_bundled: continue
-		var source := folder.path_join(filename)
+		if not bundled and canonical_source(source) in hidden_sources: continue
 		var parsed := Parser.parse_file(source)
 		if not parsed.ok:
 			warnings.append(filename + ": " + parsed.error)
@@ -507,3 +545,69 @@ func scan_folder(folder: String, bundled := false) -> Dictionary:
 		var restored := select_palette(selected)
 		if not restored.ok: warnings.append(restored.error)
 	return {"ok": true, "warnings": warnings}
+
+func source_moved(from: String, to: String) -> Dictionary:
+	from = canonical_source(from).trim_suffix("/")
+	to = canonical_source(to).trim_suffix("/")
+	var next := palettes.duplicate(true)
+	var hidden := hidden_sources.duplicate()
+	for palette in next:
+		var source: String = palette.get("source", "")
+		if source == from or source.begins_with(from + "/"):
+			palette.source = to + source.substr(from.length())
+	for i in hidden.size():
+		if hidden[i] == from or hidden[i].begins_with(from + "/"): hidden[i] = to + hidden[i].substr(from.length())
+	if next == palettes and hidden == hidden_sources: return {"ok": true}
+	return _commit(next, active_id, _next_id, null, true, hidden)
+
+func relink(id: String, source: String) -> Dictionary:
+	var current := get_palette(id)
+	if current.is_empty(): return Parser.failure("Palette no longer exists.")
+	var canonical := canonical_source(source)
+	for other in palettes:
+		if other.id != id and other.get("source", "") == canonical: return Parser.failure("This file already has a palette entry.")
+	var parsed := Parser.parse_file(source)
+	if not parsed.ok: return parsed
+	var next := palettes.duplicate(true)
+	for palette in next:
+		if palette.id != id: continue
+		palette.source = canonical
+		# Preserve dirty drafts and their expected hash, so conflicting files cannot be overwritten.
+		if not palette.get("dirty", false):
+			palette.swatches = parsed.palette.swatches
+			palette.saved_swatches = parsed.palette.swatches.duplicate(true)
+			palette.source_hash = FileAccess.get_sha256(source)
+	return _commit(next, active_id, _next_id, null, true)
+
+func refresh_links() -> Dictionary:
+	var next := palettes.duplicate(true)
+	var warnings: Array[String] = []
+	var notices := {}
+	for palette in next:
+		var source: String = palette.get("source", "")
+		if source.is_empty() or is_bundled(palette): continue
+		if not FileAccess.file_exists(source):
+			warnings.append(palette.name + ": source missing. Use Locate File to reconnect it.")
+			notices[palette.id] = warnings.back()
+			continue
+		var digest := FileAccess.get_sha256(source)
+		if digest == palette.get("source_hash", ""): continue
+		if palette.get("dirty", false):
+			warnings.append(palette.name + ": source changed; your unsaved edits were retained. Save a copy or discard edits to reload.")
+			notices[palette.id] = warnings.back()
+			continue
+		var parsed := Parser.parse_file(source)
+		if not parsed.ok:
+			warnings.append(palette.name + ": " + parsed.error)
+			notices[palette.id] = warnings.back()
+			continue
+		var swatches: Array = parsed.palette.swatches
+		for i in mini(swatches.size(), palette.swatches.size()):
+			if swatches[i].color == palette.swatches[i].color: swatches[i].name = palette.swatches[i].name
+		palette.swatches = swatches
+		palette.saved_swatches = swatches.duplicate(true)
+		palette.source_hash = digest
+	var result := _commit(next, active_id, _next_id) if next != palettes else {"ok": true}
+	result["warnings"] = warnings
+	result["notices"] = notices
+	return result

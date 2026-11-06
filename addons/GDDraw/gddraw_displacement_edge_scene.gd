@@ -45,7 +45,7 @@ static func finish(captured: Dictionary, subdivisions: Array = []) -> Dictionary
 	output.changes = changes
 	return output
 
-static func apply(plan_data: Dictionary, undo: Object) -> Array[Node]:
+static func apply(plan_data: Dictionary, undo: Object, refresh := Callable()) -> Array[Node]:
 	var selected: Array[Node] = []
 	undo.create_action("Prepare displacement edges")
 	for change in plan_data.changes:
@@ -54,6 +54,9 @@ static func apply(plan_data: Dictionary, undo: Object) -> Array[Node]:
 			undo.add_do_property(source, "mesh", change.mesh)
 			undo.add_undo_property(source, "mesh", change.before)
 			selected.append(source)
+			if refresh.is_valid():
+				undo.add_do_method(refresh.get_object(), refresh.get_method(), source, source)
+				undo.add_undo_method(refresh.get_object(), refresh.get_method(), source, source)
 			continue
 		var copy := MeshInstance3D.new()
 		copy.name = str(source.name) + "_Edges"
@@ -70,5 +73,11 @@ static func apply(plan_data: Dictionary, undo: Object) -> Array[Node]:
 		undo.add_undo_method(source.get_parent(), "remove_child", copy)
 		undo.add_undo_property(source, "visible", source.visible)
 		selected.append(copy)
+		if refresh.is_valid():
+			# Live CSG painting addresses the whole generated surface. Keep that
+			# material on the static copy so rebinding can retain the same artwork.
+			copy.material_override = source.call("get_material")
+			undo.add_do_method(refresh.get_object(), refresh.get_method(), source, copy)
+			undo.add_undo_method(refresh.get_object(), refresh.get_method(), copy, source)
 	undo.commit_action()
 	return selected

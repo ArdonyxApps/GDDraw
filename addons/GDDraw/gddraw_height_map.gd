@@ -4,6 +4,37 @@ extends RefCounted
 ## so differently sized relief can share one material and one coverage mask.
 const SCALE := 16.0
 const DEFAULT_SCALE := 5.0
+const PARALLAX := &"gddraw_parallax_enabled"
+const EDIT_META := &"gddraw_height_edit"
+const INPUT_FILE := "height_input.exr"
+
+static func has_height(material: StandardMaterial3D) -> bool:
+	return material != null and material.heightmap_texture != null and (material.heightmap_enabled or material.has_meta(PARALLAX))
+
+static func parallax_enabled(material: StandardMaterial3D) -> bool:
+	return material.get_meta(PARALLAX, material.heightmap_enabled) == true
+
+static func set_parallax(material: StandardMaterial3D, enabled: bool) -> void:
+	material.set_meta(PARALLAX, enabled)
+	material.heightmap_enabled = enabled and material.heightmap_texture != null
+
+static func attach_recipe(material: StandardMaterial3D, recipe: Dictionary) -> void:
+	if recipe.is_empty() or not recipe.get("image") is Image: return
+	var stored := recipe.duplicate()
+	stored.erase("image")
+	stored["texture"] = ImageTexture.create_from_image(recipe.image)
+	material.set_meta(EDIT_META, stored)
+
+static func recipe(material: StandardMaterial3D) -> Dictionary:
+	var stored = material.get_meta(EDIT_META, {})
+	if not stored is Dictionary or not stored.get("texture") is Texture2D: return {}
+	var depth = stored.get("depth", -1.0)
+	if not (depth is float or depth is int) or not is_finite(depth) or depth < 0 or depth > SCALE: return {}
+	return stored
+
+static func bind_path(material: StandardMaterial3D, directory: String) -> void:
+	var stored := recipe(material)
+	if not stored.is_empty(): stored.texture.take_over_path(directory.path_join(INPUT_FILE))
 
 static func prepare(input: Image, scale: float, inverted: bool) -> Image:
 	var image: Image = input.duplicate()
@@ -35,9 +66,9 @@ static func apply_coverage(image: Image, mask: PackedByteArray, rgba_mask := fal
 		values[i * 4 + 3] = mask[i * 4 + 3 if rgba_mask else i] / 255.0
 	image.set_data(image.get_width(), image.get_height(), false, Image.FORMAT_RGBAF, values.to_byte_array())
 
-static func configure(material: StandardMaterial3D, texture: Texture2D) -> void:
+static func configure(material: StandardMaterial3D, texture: Texture2D, parallax := true) -> void:
 	material.heightmap_texture = texture
-	material.heightmap_enabled = texture != null
+	set_parallax(material, parallax)
 	material.heightmap_scale = SCALE
 	material.heightmap_flip_texture = false
 	material.heightmap_flip_tangent = false

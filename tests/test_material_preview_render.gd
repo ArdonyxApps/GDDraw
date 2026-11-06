@@ -24,6 +24,7 @@ func _run():
 		quit()
 		return
 	var panel := MaterialPanel.new()
+	preload("res://tests/material_fixtures.gd").use_library(panel)
 	root.add_child(panel)
 	panel.size = Vector2(470, 580)
 	panel.configure(null)

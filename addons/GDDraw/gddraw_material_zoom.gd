@@ -1,6 +1,11 @@
 @tool
 extends HBoxContainer
 signal changed(value: float)
+signal pan_toggled(enabled: bool)
+signal fit_requested
+var minimum := 0.5
+var maximum := 4.0
+var pan: Button
 var value := 1.0
 var reset: Button
 var readout: Label
@@ -23,7 +28,18 @@ func _init() -> void:
 	zoom_in = add_icon_button(preload("res://addons/GDDraw/icons/zoom-in/zoom-in_0.svg"), "Zoom in")
 	zoom_in.pressed.connect(func(): set_zoom(value * 1.25))
 	reset = add_icon_button(preload("res://addons/GDDraw/icons/refresh-ccw/refresh-ccw_0.svg"), "Reset preview zoom")
-	reset.pressed.connect(func(): set_zoom(1.0))
+	reset.pressed.connect(func():
+		if pan: fit_requested.emit()
+		else: set_zoom(1.0))
+
+func enable_navigation() -> void:
+	pan = add_icon_button(preload("res://addons/GDDraw/icons/move/move_0.svg"), "Move preview (middle-drag also pans)")
+	move_child(pan, 0)
+	pan.toggle_mode = true
+	pan.toggled.connect(func(enabled):
+		pan.icon = preload("res://addons/GDDraw/icons/move/move_1.svg") if enabled else preload("res://addons/GDDraw/icons/move/move_0.svg")
+		pan_toggled.emit(enabled))
+	reset.tooltip_text = "Fit and center preview"
 
 func add_icon_button(icon: Texture2D, tooltip: String) -> Button:
 	var button := make_icon_button(icon, tooltip)
@@ -57,8 +73,8 @@ static func _style(color: Color) -> StyleBoxFlat:
 	return style
 
 func set_zoom(next: float) -> void:
-	value = clampf(next, 0.5, 4.0)
+	value = clampf(next, minimum, maximum)
 	readout.text = "%d%%" % roundi(value * 100)
-	zoom_out.disabled = is_equal_approx(value, 0.5)
-	zoom_in.disabled = is_equal_approx(value, 4.0)
+	zoom_out.disabled = is_equal_approx(value, minimum)
+	zoom_in.disabled = is_equal_approx(value, maximum)
 	changed.emit(value)

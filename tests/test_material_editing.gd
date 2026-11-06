@@ -26,6 +26,7 @@ func _run() -> void:
 	if "--reload" in OS.get_cmdline_user_args():
 		_reload()
 		return
+	await preview_reset()
 	var folder := "res://material_edit_fixture/run_%d" % Time.get_ticks_usec()
 	var image := Image.create_empty(32, 32, false, Image.FORMAT_RGBA8)
 	image.fill(Color(0.6, 0.3, 0.2))
@@ -58,6 +59,8 @@ func _run() -> void:
 	var settings := Settings.new()
 	settings.values.material_directory = folder
 	var panel := MaterialPanel.new()
+	preload("res://tests/material_fixtures.gd").use_library(panel)
+	panel.references = panel.References.new(folder + "/library.json")
 	root.add_child(panel)
 	panel.configure(settings)
 	panel.chosen = choice.duplicate()
@@ -73,7 +76,7 @@ func _run() -> void:
 	var selected := panel.chosen.duplicate()
 	panel._context_requested(1, Vector2.ZERO)
 	check(panel.chosen == selected and panel._context_entry.name == "Polished metal", "right click targets tile without changing paint material")
-	check(panel.context_menu.is_item_disabled(5), "built-in delete disabled")
+	check(panel.context_menu.is_item_disabled(panel.context_menu.get_item_index(4)), "built-in delete disabled")
 	panel.context_menu.hide()
 	panel.editor.open_material({"path": path})
 	check(panel.editor.edit_path == path and panel.editor.title_edit.text == "Stone Surface", "editor loads saved material")
@@ -107,6 +110,8 @@ func _run() -> void:
 	var before_copy := FileAccess.get_sha256(path)
 	panel.editor.open_material({"path": path})
 	panel.editor.custom_action.emit("copy")
+	check(panel.editor.destination_picker.visible, "Save Copy reviews a destination before writing")
+	panel.editor.destination_picker.file_selected.emit(path.get_base_dir().path_join("Concurrent Edit copy.tres"))
 	await wait_task(panel.editor.task)
 	check(panel.chosen.path != path and panel.chosen.name == "Concurrent Edit copy", "Save Copy creates independent material with suggested name")
 	check(FileAccess.get_sha256(path) == before_copy, "Save Copy leaves original material unchanged")
@@ -125,7 +130,7 @@ func _run() -> void:
 	check(panel.editor.notice.visible, "blocking errors remain visible")
 	panel.editor.hide()
 	panel.zoom.set_zoom(2)
-	check(panel.selected_preview.zoom == 2 and panel.channel_preview.material.get_shader_parameter("zoom") == 2, "panel zoom updates sphere and channel")
+	check(panel.selected_preview.zoom == 2 and panel.zoom.value == 2, "panel zoom updates the active material preview")
 	var scene := Node3D.new()
 	var box := CSGBox3D.new()
 	box.material = saved.material
@@ -152,6 +157,54 @@ func _run() -> void:
 	await process_frame
 	print("Material editing: %d assertions, %d failures" % [checks, failures])
 	quit(0 if failures == 0 else 1)
+
+func preview_reset() -> void:
+	root.size = Vector2i(1000, 800)
+	root.gui_embed_subwindows = true
+	var editor := Editor.new()
+	root.add_child(editor)
+	editor.open_new()
+	var image := Image.create_empty(8, 8, false, Image.FORMAT_RGBA8)
+	image.fill(Color.RED)
+	var previous := StandardMaterial3D.new()
+	previous.albedo_texture = ImageTexture.create_from_image(image)
+	editor.textures[&"albedo"] = previous.albedo_texture
+	editor.preview.show_material(previous)
+	if DisplayServer.get_name() != "headless":
+		for frame in 4: await RenderingServer.frame_post_draw
+		var pixel := editor.preview.texture.get_image().get_pixel(192, 192)
+		check(pixel.r > pixel.g + 0.2, "previous material is visibly red before reset")
+	# Hold real worker output until after New opens, even if cancellation arrives.
+	var release := Semaphore.new()
+	var old_job := Library.Job.new()
+	editor._preview_work_key = editor._preview_key()
+	editor._preview_job = old_job
+	check(old_job.start(func(job):
+		job.report("Waiting for reset", 0.0)
+		release.wait()
+		return {"ok": true, "images": {&"albedo": image}}
+	) == OK, "start previous session preview work")
+	var deadline := Time.get_ticks_msec() + 5000
+	while old_job.status().message != "Waiting for reset" and Time.get_ticks_msec() < deadline:
+		await create_timer(0.001).timeout
+	check(old_job.status().message == "Waiting for reset", "preview job is in flight before reset")
+	editor.hide()
+	check(editor.preview.pending == null and editor.preview.texture == null, "closing detaches the old rendered image immediately")
+	editor.open_new()
+	check(editor.preview.pending != null and editor.preview.pending.albedo_texture == null and editor.preview.pending.albedo_color == Color.WHITE, "New displays a fresh material without waiting for an edit or timer")
+	release.post()
+	deadline = Time.get_ticks_msec() + 5000
+	while editor._preview_job and Time.get_ticks_msec() < deadline:
+		await create_timer(0.001).timeout
+	check(editor._preview_job == null and old_job.cancelled(), "cancelled worker is drained after New opens")
+	check(editor._preview_textures.is_empty() and editor.preview.pending != null and editor.preview.pending.albedo_texture == null, "late preview result cannot restore the previous texture")
+	if DisplayServer.get_name() != "headless":
+		for frame in 4: await RenderingServer.frame_post_draw
+		var pixel := editor.preview.texture.get_image().get_pixel(192, 192)
+		check(pixel.g > 0.3 and absf(pixel.r - pixel.g) < 0.15, "New renders a neutral sphere instead of the previous red material")
+	editor.hide()
+	editor.queue_free()
+	await process_frame
 
 func _reload() -> void:
 	var path := FileAccess.get_file_as_string("res://material-edit-latest.txt")

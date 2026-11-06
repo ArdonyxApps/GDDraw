@@ -1,10 +1,10 @@
 # GDDraw
 
-GDDraw 0.4.0 is a Godot editor plugin for layered prototype art and multi-object albedo texture painting on supported 3D surfaces without leaving the editor.
+GDDraw 0.5.0 is a Godot editor plugin for layered artwork and material painting in 2D and on supported 3D surfaces without leaving the editor. Paint Albedo, Roughness, Metallic, Normal, AO, and Height together, then export reusable Godot materials.
 
 ## Requirements
 
-- Godot 4.4 or later. GDDraw 0.4.0 has been tested on Godot 4.4 and 4.7.
+- Godot 4.4 or later. GDDraw 0.5.0 has been tested on Godot 4.4 and 4.7.
 - A desktop editor build. Clipboard and native file-dialog behavior can vary by operating system.
 
 ## Documentation
@@ -18,6 +18,7 @@ GDDraw includes an offline user manual under **Help > Documentation**. The same 
 - [Tools](addons/GDDraw/docs/tools.md)
 - [Gradients](addons/GDDraw/docs/gradients.md)
 - [Palettes](addons/GDDraw/docs/palettes.md)
+- [Materials](addons/GDDraw/docs/materials.md)
 - [Layers](addons/GDDraw/docs/layers.md)
 - [2D Drawing](addons/GDDraw/docs/2d-drawing.md)
 - [Painting in 3D](addons/GDDraw/docs/3d-painting.md)
@@ -140,7 +141,7 @@ Stable updater releases use this maintainer contract:
 
 1. Update `GDDraw.gd` `PLUGIN_VERSION` to `X.Y.Z`.
 2. Update `plugin.cfg` `version` to the same value.
-3. Build a ZIP containing `addons/GDDraw/plugin.cfg` at that exact root-relative path. Ship only the `addons/GDDraw` package, including `addons/GDDraw/docs`, and keep source `.gd.uid` files. Exclude generated `.import` sidecars, editor caches, repository-level documentation/development metadata, native binaries, and project-owned `res://gddraw/` content.
+3. Build a ZIP containing `addons/GDDraw/plugin.cfg` at that exact root-relative path. Ship only the `addons/GDDraw` package, including `addons/GDDraw/docs`, and keep source `.gd.uid` files. Exclude generated `.import` sidecars, editor caches, repository-level documentation/development metadata, native binaries, and project-owned `res://gddraw/` content. Do not include material assets or sample presets; each project's material library starts empty.
 4. Name the uploaded asset `GDDraw-vX.Y.Z.zip`.
 5. Ensure GitHub publishes the asset's `sha256:<64 lowercase hex digits>` digest in the Release API metadata.
 6. Create a non-draft, non-prerelease GitHub Release tagged exactly `vX.Y.Z`.

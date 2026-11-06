@@ -138,7 +138,8 @@ func exercise_preparation(side: int) -> void:
 	dock._material_panel._choose(1)
 	check(dock._material_paint_warmup.busy(), "selection begins preparation")
 	check(dock._material_paint_warmup._pending.materials.size() == 1, "shared surfaces capture their identical original material once")
-	check(not dock._on_3d_paint_uv_started(hit(dock, binding, Vector2(0.2, 0.2))), "loading click does not run synchronous setup")
+	# Cold presses are retained now (covered by test_material_first_press).
+	# This case measures adoption after an idle warmup, without starting input.
 	check(await wait_ready(dock), "latest material becomes ready")
 	print("Prepare ", side, " selection_to_ready_ms=", (Time.get_ticks_usec() - started) / 1000.0)
 	check(target.get_content_revision() == revision and target.selected_layer_id == selected, "preparation does not edit target or selection")

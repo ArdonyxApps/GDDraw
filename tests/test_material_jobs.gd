@@ -37,6 +37,8 @@ func cancellable(job):
 	while not job.cancelled(): OS.delay_usec(1000)
 	return Library.Job.cancellation()
 func _run():
+	root.size = Vector2i(1000, 800)
+	root.gui_embed_subwindows = true
 	var folder := "res://material_job_fixture/run_%d" % Time.get_ticks_usec()
 	DirAccess.make_dir_recursive_absolute(folder)
 	var image := Image.create_empty(1024, 512, false, Image.FORMAT_RGBA8)
@@ -51,13 +53,17 @@ func _run():
 	check(editor.textures[&"albedo"].get_size() == Vector2(512, 256), "preview texture is bounded and keeps aspect ratio")
 	check(editor._draft_images[&"albedo"].get_size() == Vector2i(1024, 512), "original image remains full resolution")
 	await preview_checks(editor, raw_path)
+	await replacement_import_checks(editor, raw_path, folder)
 	var draft := Library.capture(editor.material(), editor._draft_images)
 	var choice := Library.resolve_draft(draft)
 	check(choice.source.get_image_copy(&"albedo").get_data() == image.get_data(), "preview reduction never changes saved pixels")
-	editor.texture_labels[&"albedo"].get_parent().get_child(1).pressed.emit()
+	for control in editor.texture_labels[&"albedo"].get_parent().get_children():
+		if control is Button and control.tooltip_text == "Clear albedo texture": control.pressed.emit()
 	check(not editor._draft_images.has(&"albedo") and not editor.textures.has(&"albedo"), "clearing a map releases both preview and full-resolution draft")
 	editor.picking = &"albedo"
-	editor._texture_selected(raw_path)
+	editor.picker.popup_centered()
+	editor.picker.file_selected.emit(raw_path)
+	check(not editor.picker.visible, "channel file picker closes before texture-loading progress")
 	await wait_task(editor.task)
 	check(editor.textures[&"albedo"].get_size() == Vector2(512, 256) and editor._draft_images[&"albedo"].get_size() == Vector2i(1024, 512), "manual texture selection uses the same bounded preview and original image")
 	await resolution_checks(editor, folder)
@@ -65,7 +71,7 @@ func _run():
 	var staged := Library.prepare_save(choice, folder)
 	check(staged.ok and FileAccess.file_exists(staged.destination.path_join(".gdignore")), "staged output stays hidden from the importer")
 	var library := Library.new()
-	library.scan(folder, folder.path_join("missing"))
+	library.scan(folder)
 	check(library.entries.all(func(entry): return entry.get("path", "") != staged.path), "staged material stays out of the library")
 	var saved := Library.finish_save(staged)
 	check(saved.ok and not FileAccess.file_exists(staged.destination.path_join(".gdignore")), "complete material is published")
@@ -154,6 +160,52 @@ func preview_checks(editor, raw_path: String):
 	await wait_task(editor.task)
 	await wait_preview(editor)
 	check(editor.preview.pending.albedo_texture.get_size() == Vector2(1024,512), "fresh import starts at Original resolution")
+
+func replacement_import_checks(editor, original_path: String, folder: String):
+	var replacement := Image.create_empty(1024, 512, false, Image.FORMAT_RGBA8)
+	replacement.fill(Color.GREEN)
+	var next_path := folder.path_join("replacement_basecolor.png")
+	replacement.save_png(next_path)
+	# Keep the earlier preview job active while the new import completes, to
+	# exercise replacement without relying on worker timing or large files.
+	var release := Semaphore.new()
+	var previous := Library.Job.new()
+	var stale: Image = editor.preview.pending.albedo_texture.get_image()
+	editor._preview_job = previous
+	editor._preview_work_key = editor._preview_key()
+	check(previous.start(func(job):
+		job.report("Waiting", 0.0)
+		release.wait()
+		return {"ok": true, "images": {&"albedo": stale}}
+	) == OK, "start delayed preview before reimport")
+	var deadline := Time.get_ticks_msec() + 5000
+	while previous.status().message != "Waiting" and Time.get_ticks_msec() < deadline:
+		await create_timer(0.001).timeout
+	check(previous.status().message == "Waiting", "earlier preview is running during reimport")
+	editor.import_button.pressed.emit()
+	editor.import_picker.files_selected.emit(PackedStringArray([next_path]))
+	check(not editor.import_picker.visible, "import closes file picker before opening progress")
+	await wait_task(editor.task)
+	check(previous.cancelled() and editor._preview_textures.is_empty(), "replacement cancels earlier preview and clears its cached maps")
+	check(editor.preview.pending != null and editor.preview.pending.albedo_texture != null and editor.preview.pending.albedo_texture.get_image().get_pixel(0, 0).g > 0.9, "replacement import shows its own bounded preview before full-size work completes")
+	if DisplayServer.get_name() != "headless":
+		for frame in 4: await RenderingServer.frame_post_draw
+		var pixel: Color = editor.preview.texture.get_image().get_pixel(192, 192)
+		check(pixel.g > pixel.r + 0.2, "replacement sphere visibly renders the new green map while older work is pending")
+	release.post()
+	await wait_preview(editor)
+	check(editor.preview.pending.albedo_texture.get_size() == Vector2(1024, 512), "replacement reaches original resolution after cancelled work drains")
+	check(editor.preview.pending.albedo_texture.get_image().get_pixel(0, 0).g > 0.9, "late previous-material pixels cannot overwrite the replacement")
+	var current: Material = editor.preview.pending
+	editor.import_button.pressed.emit()
+	editor.import_picker.canceled.emit()
+	editor.import_picker.hide()
+	check(editor.preview.pending == current, "cancelling reselection preserves the current preview")
+	editor.import_button.pressed.emit()
+	editor.import_picker.files_selected.emit(PackedStringArray([original_path]))
+	await wait_task(editor.task)
+	await wait_preview(editor)
+	check(editor.preview.pending.albedo_texture.get_image().get_pixel(0, 0).r > 0.5 and editor.preview.pending.albedo_texture.get_image().get_pixel(0, 0).g < 0.5, "third import replaces the preview again without closing the editor")
 
 func resolution_checks(editor, folder: String):
 	check(editor.texture_size.output_size() == Vector2i.ZERO, "Original is the default output resolution")

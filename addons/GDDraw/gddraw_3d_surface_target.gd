@@ -19,6 +19,7 @@ var source_transform := Transform3D.IDENTITY
 var is_csg := false
 var material_slot := 0
 var material: StandardMaterial3D
+var assignment_error := ""
 var geometry_signature := ""
 var preview_surface_slots := PackedInt32Array()
 var _skeleton_pose_dirty := false
@@ -136,7 +137,7 @@ func discover_material_slots() -> Array[Dictionary]:
 	var mesh_instance := source_node as MeshInstance3D
 	var surface_count := source_mesh.get_surface_count() if source_mesh else mesh_snapshot.get_surface_count()
 	if surface_count == 0:
-		choices.push_back(_make_choice(-1, "Material Override", mesh_instance.material_override, "", false))
+		choices.push_back(_make_choice(-1, "Material Override", mesh_instance.material_override, "", true))
 		return choices
 	for slot in range(surface_count):
 		var slot_name := "Material %d" % slot
@@ -144,7 +145,7 @@ func discover_material_slots() -> Array[Dictionary]:
 		var surface_name: String = named_mesh.surface_get_name(slot) if named_mesh is ArrayMesh else ""
 		if not surface_name.is_empty():
 			slot_name += " (%s)" % surface_name
-		choices.push_back(_make_choice(slot, slot_name, mesh_instance.get_active_material(slot), "", false))
+		choices.push_back(_make_choice(slot, slot_name, mesh_instance.get_active_material(slot), "", true))
 	return choices
 
 
@@ -160,10 +161,8 @@ func select_material(slot: int) -> Dictionary:
 		return _result(STATUS_OK, "")
 	if candidate:
 		return _result(STATUS_ERROR, "Use StandardMaterial3D or an unmodified GDDraw displacement material for 3D painting.")
-	if is_csg:
-		material = null
-		return _result(STATUS_OK, "")
-	return _result(STATUS_ERROR, "This mesh slot has no material. Assign a StandardMaterial3D in the Inspector first.")
+	material = null
+	return _result(STATUS_OK, "")
 
 
 func validate_geometry(slot := -2) -> Dictionary:
@@ -207,81 +206,58 @@ func validate_geometry(slot := -2) -> Dictionary:
 
 
 func assign_texture(editor_plugin: EditorPlugin, next_texture: Texture2D) -> bool:
+	assignment_error = ""
 	if not material or not next_texture or not is_instance_valid(source_node):
 		return false
-	if get_material_for_slot(material_slot) is ShaderMaterial:
-		var replacement: StandardMaterial3D = material.duplicate()
-		replacement.albedo_texture = next_texture
-		var output := Displacement.output(replacement)
-		var previous := get_material_for_slot(material_slot)
-		var assigned := false
-		if is_csg:
-			assigned = _assign_csg_material(editor_plugin, previous, output)
-		else:
-			var mesh := source_node as MeshInstance3D
-			if mesh.material_override:
-				var undo = editor_plugin.get_undo_redo() if editor_plugin else null
-				if undo:
-					undo.create_action("Assign GDDraw Displacement Material")
-					undo.add_do_property(mesh, "material_override", output)
-					undo.add_undo_property(mesh, "material_override", previous)
-					undo.commit_action()
-				else: mesh.material_override = output
-				assigned = mesh.material_override == output
-			else: assigned = _assign_mesh_surface_material(editor_plugin, mesh.get_surface_override_material(material_slot), output)
-		if assigned: material = replacement
-		return assigned
-	if is_csg:
-		var previous := get_material_for_slot(0)
-		var replacement := material.duplicate(true) as StandardMaterial3D
-		if not replacement:
-			return false
-		replacement.resource_name = "%s GDDraw Material" % source_node.name
-		replacement.resource_local_to_scene = true
-		replacement.albedo_texture = next_texture
-		if not _assign_csg_material(editor_plugin, previous, replacement):
-			return false
-		material = replacement
-		return true
 	var mesh_instance := source_node as MeshInstance3D
-	if mesh_instance.mesh and material_slot >= 0 and material_slot < mesh_instance.mesh.get_surface_count():
-		var existing_override := mesh_instance.get_surface_override_material(material_slot)
-		if existing_override is StandardMaterial3D:
-			var override_material := existing_override as StandardMaterial3D
-			if not _assign_material_texture(editor_plugin, override_material, next_texture):
-				return false
-			# Read back through the MeshInstance rather than trusting a cached
-			# material reference from an imported or inherited scene.
-			var assigned_override := mesh_instance.get_surface_override_material(material_slot) as StandardMaterial3D
-			if assigned_override != override_material:
-				mesh_instance.set_surface_override_material(material_slot, override_material)
-				assigned_override = mesh_instance.get_surface_override_material(material_slot) as StandardMaterial3D
-			material = assigned_override
-			return material != null and material.albedo_texture == next_texture
-		var active_material := mesh_instance.get_active_material(material_slot) as StandardMaterial3D
-		if active_material:
-			var override_material := active_material.duplicate(true) as StandardMaterial3D
-			if not override_material:
-				return false
-			override_material.resource_name = "%s GDDraw Surface %d" % [mesh_instance.name, material_slot]
-			override_material.resource_local_to_scene = true
-			override_material.albedo_texture = next_texture
-			if not _assign_mesh_surface_material(editor_plugin, existing_override, override_material):
-				return false
-			material = mesh_instance.get_surface_override_material(material_slot) as StandardMaterial3D
-			return material != null and material.albedo_texture == next_texture
-	return _assign_material_texture(editor_plugin, material, next_texture)
+	if not is_csg:
+		if not mesh_instance.mesh or material_slot >= mesh_instance.mesh.get_surface_count(): return false
+		# Match layered export: a mesh-wide assignment must not silently change
+		# unreviewed slots. A hierarchy session can review and assign them together.
+		if mesh_instance.material_override and material_slot >= 0 and mesh_instance.mesh.get_surface_count() > 1:
+			assignment_error = "Import every surface using this mesh-wide material override before assigning the PNG. Open the hierarchy and save all affected surfaces together."
+			return false
+	# Material resources can be shared even when assigned through node-local
+	# overrides. Replace the material, never mutate its albedo texture in place.
+	var replacement: StandardMaterial3D = material.duplicate()
+	replacement.resource_name = "%s GDDraw Material" % source_node.name
+	replacement.resource_local_to_scene = true
+	replacement.albedo_texture = next_texture
+	var output := Displacement.output(replacement)
+	var assigned := false
+	if is_csg:
+		assigned = _assign_csg_material(editor_plugin, get_material_for_slot(0), output)
+	elif mesh_instance.material_override:
+		var previous := mesh_instance.material_override
+		var undo = editor_plugin.get_undo_redo() if editor_plugin else null
+		if undo:
+			undo.create_action("Assign GDDraw 3D Material")
+			undo.add_do_property(mesh_instance, "material_override", output)
+			undo.add_undo_property(mesh_instance, "material_override", previous)
+			undo.commit_action()
+		else: mesh_instance.material_override = output
+		assigned = mesh_instance.material_override == output
+	else:
+		assigned = _assign_mesh_surface_material(editor_plugin, mesh_instance.get_surface_override_material(material_slot), output)
+	# Validate the effective material, not a surface override masked by another
+	# assignment. Keep the previous session baseline if assignment did not stick.
+	if not assigned or get_material_for_slot(material_slot) != output:
+		assignment_error = "The saved material did not become the visible material. Reopen the surface before saving again."
+		return false
+	material = replacement
+	return true
 
 
 func assign_new_material_and_texture(editor_plugin: EditorPlugin, next_texture: Texture2D) -> bool:
-	if not is_csg or not next_texture or not is_instance_valid(source_node):
+	if not next_texture or not is_instance_valid(source_node):
 		return false
-	var previous := get_material_for_slot(0)
+	var previous := get_material_for_slot(material_slot)
 	var replacement := StandardMaterial3D.new()
 	replacement.resource_name = "%s GDDraw Material" % source_node.name
 	replacement.resource_local_to_scene = true
 	replacement.albedo_texture = next_texture
-	if not _assign_csg_material(editor_plugin, previous, replacement):
+	var assigned := _assign_csg_material(editor_plugin, previous, replacement) if is_csg else _assign_mesh_surface_material(editor_plugin, previous, replacement)
+	if not assigned:
 		return false
 	material = replacement
 	return true
@@ -633,21 +609,6 @@ func _assign_mesh_surface_material(editor_plugin: EditorPlugin, previous: Materi
 	if mesh_instance.get_surface_override_material(material_slot) != next:
 		mesh_instance.set_surface_override_material(material_slot, next)
 	return mesh_instance.get_surface_override_material(material_slot) == next
-
-
-func _assign_material_texture(editor_plugin: EditorPlugin, target_material: StandardMaterial3D, next_texture: Texture2D) -> bool:
-	var previous_texture := target_material.albedo_texture
-	var undo_redo := editor_plugin.get_undo_redo() if editor_plugin else null
-	if undo_redo:
-		undo_redo.create_action("Assign GDDraw Albedo Texture")
-		undo_redo.add_do_property(target_material, "albedo_texture", next_texture)
-		undo_redo.add_undo_property(target_material, "albedo_texture", previous_texture)
-		undo_redo.commit_action()
-	else:
-		target_material.albedo_texture = next_texture
-	if target_material.albedo_texture != next_texture:
-		target_material.albedo_texture = next_texture
-	return target_material.albedo_texture == next_texture
 
 
 func _texture_has_readable_image(source_texture: Texture2D) -> bool:

@@ -23,7 +23,7 @@ The Tools tab groups settings by tool. The Brush section retains the existing dr
 
 The selected mode also appears in the contextual Brush options bar.
 
-Brush-section changes affect the active GDDraw dock. Save a custom Brush preset when a reusable brush configuration is needed.
+Draw mode, hardness, and stroke overlap affect the active GDDraw dock. Save a custom Brush preset when a reusable brush configuration is needed. The size limits below are remembered for the project.
 
 ### Hardness
 
@@ -34,6 +34,24 @@ Hardness controls the falloff of the antialiased brush from `0%` to `100%`. It i
 When enabled, repeatedly passing over a pixel during one continuous stroke can build additional color or opacity. Disable it when one stroke should apply consistent coverage regardless of how often its path overlaps itself.
 
 See [Tools](tools.md) for the other Brush options and their drawing behavior.
+
+### Brush size and Material
+
+**Brush > Maximum size** defaults to **256 px** and can be raised to **1,024 px**.
+It controls the normal size range for color brushes, material brushes, and the
+eraser. Large brushes can take considerably longer to paint.
+
+The **Material** subsection lives under Brush. **Maximum displacement** defaults
+to **1.0** and can be raised to **10.0** mesh-local units. This changes the amount
+range in material authoring and preview controls, not brush diameter. Strong
+displacement can stretch or intersect the mesh; Preserve edges does not prevent
+interior deformation. The initial amount for a new material remains 0.08.
+
+These are editing limits, saved for the current project. Lowering them does not
+change current tool values, saved presets, or existing materials. A loaded value
+above the preferred maximum remains available until reduced; the control then
+returns to the preferred range. Values cannot exceed the application ceilings.
+Each limit has an information tooltip and a **Reset** button for its default.
 
 ### Gradients
 
@@ -59,6 +77,12 @@ opacity and the Gradient panel for individual stop colors and opacity. Set a
 stop's opacity to zero for a fade to transparent.
 
 ### Text
+
+**Maximum size** defaults to **256 px** and can be raised to **1,024 px**. This
+project preference controls the font-size range in the toolbar. Existing Text
+layers keep their saved size even when it exceeds the preferred maximum. Larger
+text can take more memory and time to rasterize. **Reset** restores the default
+limit without resizing existing text.
 
 **Default output** is saved for the current project:
 
@@ -91,9 +115,23 @@ Select **Reset** to restore the neutral default checkerboard colors.
 ### Materials
 
 Choose the project material folder (default `res://gddraw/materials`). It is scanned
-recursively alongside bundled materials in `res://addons/GDDraw/resources/materials`.
+recursively along with any additional folders you configure. No materials are bundled.
 New materials and saved copies go into the project folder. The folder is remembered
-per project and created only when saving; bundled originals cannot be overwritten.
+per project and created only when saving.
+
+Use **Add folder…** to include other project material
+libraries, such as `res://bk_assets/materials`. Each row can be edited, browsed, or
+removed. Absolute paths inside the project are stored as portable `res://` paths.
+Library discovery lists supported Godot `.tres`/`.res` resources. To use a BlendKit
+`.blend` download, drag it into the Materials list to import its packed textures
+without installing Blender, then create a Godot material. Imported resources in added
+folders appear after Godot refreshes its filesystem; **Refresh Materials** also
+rescans them. The original material files are referenced in place.
+
+Additional folders are remembered per project and do not change the default save
+folder. Scans include subfolders, deduplicate overlapping roots, and skip hidden
+folders, directory links and `.gdignore` folders. Missing roots are not created.
+Discovery is bounded to 512 matching files and 4,096 folders per resource category.
 
 
 ### Default Canvas
@@ -130,6 +168,12 @@ The font folder controls where the Text tool discovers project-specific custom f
 - Fonts remain in their selected location and are not copied into GDDraw.
 - Reopen the Text font selector after adding files so its available choices can refresh.
 
+**Add folder…** adds more project or external font locations.
+All custom font folders are searched recursively, with overlapping paths listed
+only once. Adding folders preserves the selected font even if the list order
+changes. Removing a folder does not change the font already used by the current
+text tool or existing text layers.
+
 ### Palette folder and view
 
 **Files > Palettes** chooses the scan and default save folder, initially
@@ -137,6 +181,10 @@ The font folder controls where the Text tool discovers project-specific custom f
 supported. Save writes RGBA `.hex`; Export HEX offers RGB or RGBA copies.
 Startup scans HEX, TXT, GPL, and legacy `.gddrawpalette` files; the
 palette menu also offers Rescan. Scanning does not create missing folders.
+Use **Add folder…** for other project or external palette locations.
+The default folder and additional folders are scanned recursively, and palette
+sources are linked in place. Removing a search folder stops future discovery
+there; palettes already in the saved collection and their unsaved edits remain.
 Palette tile size or horizontal-row view is remembered through the palette menu.
 **Show palette files in Godot's FileSystem > Enable** opens a confirmation.
 **Continue** adds missing HEX/GPL

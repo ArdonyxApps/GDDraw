@@ -2,6 +2,12 @@
 extends VBoxContainer
 signal color_requested(color: Color, background: bool)
 signal filesystem_refresh_requested
+var source_info: Button
+var locate_picker: FileDialog
+var save_picker: FileDialog
+var _locate_id := ""
+var _links_refresh_pending := false
+var _link_notices := {}
 
 const Store := preload("res://addons/GDDraw/gddraw_palette_store.gd")
 const Grid := preload("res://addons/GDDraw/gddraw_palette_grid.gd")
@@ -78,9 +84,10 @@ func _init(store: RefCounted = null) -> void:
 	menu.get_popup().add_item("Remove Palette…", 1)
 	menu.get_popup().add_item("New Palette…", 2)
 	menu.get_popup().add_item("Save Palette…", 3)
-	menu.get_popup().add_item("Rescan Palette Folder", 4)
+	menu.get_popup().add_item("Rescan Palettes", 4)
 	menu.get_popup().add_item("Export HEX…", 5)
 	menu.get_popup().add_item("Restore Bundled Palettes", 6)
+	menu.get_popup().add_item("Locate File…", 7)
 	menu.get_popup().add_separator("Colors")
 	menu.get_popup().add_item("Edit Selected Color…", 20)
 	menu.get_popup().add_item("Remove Selected Color", 21)
@@ -91,6 +98,28 @@ func _init(store: RefCounted = null) -> void:
 	for i in range(4): menu.get_popup().add_radio_check_item(["Small Tiles", "Medium Tiles", "Large Tiles", "Horizontal Rows"][i], 10 + i)
 	menu.get_popup().id_pressed.connect(_menu_action)
 	toolbar.add_child(menu)
+	source_info = Button.new()
+	source_info.icon = preload("res://addons/GDDraw/icons/info/info_0.svg")
+	source_info.hide()
+	source_info.pressed.connect(func(): _show_error(source_info.tooltip_text))
+	toolbar.add_child(source_info)
+	locate_picker = FileDialog.new()
+	locate_picker.access = FileDialog.ACCESS_FILESYSTEM
+	locate_picker.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+	locate_picker.filters = PackedStringArray(["*.hex,*.txt,*.gpl,*.gddrawpalette ; Palettes"])
+	locate_picker.title = "Locate Palette"
+	locate_picker.file_selected.connect(func(path):
+		_report(model.relink(_locate_id, path))
+		_refresh_links())
+	add_child(locate_picker)
+	save_picker = FileDialog.new()
+	save_picker.access = FileDialog.ACCESS_FILESYSTEM
+	save_picker.file_mode = FileDialog.FILE_MODE_SAVE_FILE
+	save_picker.filters = PackedStringArray(["*.hex ; RGBA HEX palette"])
+	save_picker.title = "Save Palette Copy"
+	save_picker.file_selected.connect(func(path): _save_path = path; _perform_save())
+	save_picker.canceled.connect(_cancel_action)
+	add_child(save_picker)
 	empty = VBoxContainer.new()
 	add_child(empty)
 	var label := Label.new()
@@ -107,6 +136,8 @@ func _init(store: RefCounted = null) -> void:
 	scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_ALWAYS
 	add_child(scroll)
 	grid = Grid.new()
+	grid.set_drag_forwarding(Callable(), _can_drop_data, _drop_data)
+	scroll.set_drag_forwarding(Callable(), _can_drop_data, _drop_data)
 	grid.editable = true
 	grid.add_requested.connect(func(): _show_color(-1))
 	grid.edit_requested.connect(_show_swatch_menu)
@@ -143,7 +174,7 @@ func _init(store: RefCounted = null) -> void:
 	export_box.add_child(export_format)
 	export_options.add_child(export_box)
 	export_options.confirmed.connect(func():
-		export_dialog.current_dir = Store.canonical_source(palette_folder)
+		export_dialog.current_dir = _source_folder()
 		export_dialog.current_file = Store.filename_for(str(model.get_palette(model.active_id).get("name", "palette"))).get_basename() + ("-rgba.hex" if export_format.selected == 0 else "-rgb.hex")
 		export_dialog.popup_centered_ratio(0.7))
 	add_child(export_options)
@@ -201,6 +232,14 @@ func _refresh() -> void:
 	_shown_id = model.active_id
 	var palette: Dictionary = model.get_palette(_shown_id)
 	_refresh_attribution(palette)
+	var source: String = palette.get("source", "")
+	var missing := not source.is_empty() and not FileAccess.file_exists(source)
+	var message: String = "Source missing. The last loaded colors are retained; use Locate to reconnect the palette." if missing else _link_notices.get(palette.get("id", ""), "")
+	if not missing and palette.get("dirty", false) and not source.is_empty() and FileAccess.get_sha256(source) != palette.get("source_hash", ""):
+		message = "The source changed on disk. Your unsaved edits were retained; save a copy or discard edits to reload."
+	source_info.tooltip_text = message
+	source_info.visible = not message.is_empty()
+	menu.get_popup().set_item_disabled(menu.get_popup().get_item_index(7), not missing)
 	menu.get_popup().set_item_text(menu.get_popup().get_item_index(1), "Hide Bundled Palette…" if Store.is_bundled(palette) else "Remove Palette…")
 	menu.get_popup().set_item_disabled(menu.get_popup().get_item_index(6), model.hidden_bundled.is_empty())
 	var state: Dictionary = _view_states.get(_shown_id, {"index": 0, "scroll": 0})
@@ -263,6 +302,9 @@ func _menu_action(id: int) -> void:
 	elif id == 3: _show_save()
 	elif id == 4: rescan()
 	elif id == 5: export_options.popup_centered()
+	elif id == 7:
+		_locate_id = model.active_id
+		locate_picker.popup_centered_ratio(0.7)
 	elif id == 6:
 		var restored: Dictionary = model.restore_bundled()
 		_report(restored)
@@ -327,11 +369,17 @@ func configure(editor_settings: Object, folder: String) -> void:
 
 func rescan() -> void:
 	var selected: String = model.active_id
-	var result: Dictionary = model.scan_folder(palette_folder)
+	var links: Dictionary = model.refresh_links()
+	_link_notices = links.get("notices", {})
+	_report(links)
+	var folders := PackedStringArray([palette_folder])
+	folders.append_array(Store.Paths.get_search_folders(settings, "palettes"))
+	var result: Dictionary = model.scan_folders(folders)
 	var bundled: Dictionary = model.scan_folder(bundled_folder, true)
 	result.warnings.append_array(bundled.warnings)
 	if not selected.is_empty() and model.active_id != selected: _report(model.select_palette(selected))
 	if not result.warnings.is_empty(): _show_error("\n".join(result.warnings))
+	_refresh()
 
 func _set_view(mode: int) -> void:
 	mode = clampi(mode, 0, 3)
@@ -354,7 +402,7 @@ func _build_authoring_dialogs() -> void:
 	save_dialog.title = "Save Palette"
 	save_dialog.dialog_text = "Save changes to this palette or create a new palette file."
 	save_dialog.ok_button_text = "Save Changes"
-	save_dialog.add_button("Save as New Palette…", true, "new")
+	save_dialog.add_button("Save Copy…", true, "new")
 	save_dialog.confirmed.connect(_save_existing)
 	save_dialog.custom_action.connect(func(_action: String): save_dialog.hide(); _show_save_name(true))
 	save_dialog.canceled.connect(_cancel_action)
@@ -433,14 +481,17 @@ func _name_confirmed() -> void:
 		_report(model.new_palette(name_edit.text))
 	else:
 		_save_name = name_edit.text.strip_edges()
-		_save_path = palette_folder.path_join(Store.filename_for(_save_name))
-		_perform_save()
+		save_picker.current_dir = _source_folder()
+		save_picker.current_file = Store.filename_for(_save_name)
+		save_picker.popup_centered_ratio(0.7)
 
 func _show_save() -> void:
 	if model.get_palette(model.active_id).is_empty(): return
 	if Store.is_bundled(model.get_palette(model.active_id)):
 		_show_save_name(true)
 		return
+	var source: String = model.get_palette(model.active_id).get("source", "")
+	save_dialog.dialog_text = "Save changes to:\n" + (source if not source.is_empty() else "New palette — choose a location") + "\n\nOr save a separate copy."
 	save_dialog.popup_centered()
 
 func _save_existing() -> void:
@@ -450,7 +501,7 @@ func _save_existing() -> void:
 		return
 	var source: String = palette.get("source", "")
 	if source.get_extension().to_lower() != "hex":
-		_show_save_name(false)
+		_show_save_name(not source.is_empty())
 		return
 	_save_as_new = false
 	_save_name = palette.name
@@ -494,3 +545,32 @@ func _show_swatch_menu(index: int) -> void:
 	_color_index = index
 	swatch_menu.position = Vector2i(get_screen_position() + get_local_mouse_position())
 	swatch_menu.popup()
+
+func _source_folder() -> String:
+	var palette: Dictionary = model.get_palette(model.active_id)
+	var source: String = palette.get("source", "")
+	return ProjectSettings.globalize_path(source.get_base_dir() if not source.is_empty() and not Store.is_bundled(palette) else palette_folder)
+
+func _can_drop_data(_position: Vector2, data: Variant) -> bool:
+	if not data is Dictionary or data.get("type") != "files": return false
+	var paths := PackedStringArray(data.get("files", []))
+	return not paths.is_empty() and Array(paths).all(func(path): return path.get_extension().to_lower() in ["hex", "txt", "gpl", "gddrawpalette"] and FileAccess.file_exists(path))
+
+func _drop_data(_position: Vector2, data: Variant) -> void:
+	for path in data.get("files", []): import_palette(path)
+
+func source_moved(from: String, to: String) -> void:
+	_report(model.source_moved(from, to))
+	_refresh()
+
+func filesystem_changed() -> void:
+	if _links_refresh_pending: return
+	_links_refresh_pending = true
+	_refresh_links.call_deferred()
+
+func _refresh_links() -> void:
+	_links_refresh_pending = false
+	var links: Dictionary = model.refresh_links()
+	_link_notices = links.get("notices", {})
+	_report(links)
+	_refresh()

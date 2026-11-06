@@ -12,14 +12,23 @@ static func encode(state: Dictionary, files: Dictionary) -> Dictionary:
 	if not layer: return _error("Invalid material payload.")
 	if not layer.loading_message().is_empty(): return _error(layer.loading_message())
 	var source = layer.get_source()
+	var original = source.get_original_source()
+	var tint: Color = source.get_albedo_tint()
+	source = source.get_untinted_source()
 	var albedo: Color = source.get_value(&"albedo")
 	var recipe := {
 		"albedo": [albedo.r, albedo.g, albedo.b, 1.0],
 		"roughness": source.get_value(&"roughness"), "metallic": source.get_value(&"metallic"),
 		"ao": source.get_value(&"ao"),
 		"displacement": source.get_displacement(),
+		"parallax": source.get_parallax(),
 		"maps": {},
 	}
+	if tint != Color.WHITE: recipe["albedo_tint"] = [tint.r, tint.g, tint.b, 1.0]
+	if source.get_parallax() != original.get_parallax(): recipe["original_parallax"] = original.get_parallax()
+	var defaults: Dictionary = original.get_meta(Source.DEFAULTS_META, {})
+	if not defaults.is_empty():
+		recipe["asset_defaults"] = {"path": defaults.get("path", ""), "uid": defaults.get("uid", ""), "scale": [defaults.scale.x, defaults.scale.y], "offset": [defaults.offset.x, defaults.offset.y], "repeat": defaults.repeat}
 	for channel in Source.CHANNELS:
 		if source.has_image(channel):
 			var result := _store_image(source.get_image_copy(channel), files)
@@ -44,6 +53,18 @@ static func decode(value: Variant, reader: ZIPReader, entries: PackedStringArray
 	if color[3] != 1.0 or not Source.valid_unit(recipe.get("roughness")) or not Source.valid_unit(recipe.get("metallic")) or not Source.valid_unit(recipe.get("ao", 1.0)):
 		return _error("Invalid material surface values.")
 	if not recipe.get("maps") is Dictionary: return _error("Invalid material maps.")
+	if not recipe.get("parallax", true) is bool: return _error("Invalid parallax setting.")
+	if not recipe.get("original_parallax", recipe.get("parallax", true)) is bool: return _error("Invalid original parallax setting.")
+	var defaults: Dictionary = {}
+	if recipe.has("asset_defaults"):
+		var data = recipe.asset_defaults
+		if not data is Dictionary or not data.get("path") is String or not data.get("uid") is String or not _valid_vector(data.get("scale")) or not _valid_vector(data.get("offset")) or not data.get("repeat") is bool: return _error("Invalid saved material defaults.")
+		defaults = {"path": data.path, "uid": data.uid, "scale": Vector2(data.scale[0], data.scale[1]), "offset": Vector2(data.offset[0], data.offset[1]), "repeat": data.repeat}
+	var tint_data = recipe.get("albedo_tint", [1.0, 1.0, 1.0, 1.0])
+	if not tint_data is Array or tint_data.size() != 4 or tint_data[3] != 1.0: return _error("Invalid material tint.")
+	for component in tint_data:
+		if not Source.valid_unit(component): return _error("Invalid material tint.")
+	var tint := Color(tint_data[0], tint_data[1], tint_data[2], 1.0)
 	for channel in recipe.maps:
 		if channel not in Source.CHANNELS: return _error("Unsupported material channel.")
 	for key in ["uv_scale", "uv_offset"]:
@@ -51,7 +72,15 @@ static func decode(value: Variant, reader: ZIPReader, entries: PackedStringArray
 	if not value.get("repeat") is bool: return _error("Invalid material repetition setting.")
 	# Canonical validated metadata makes source sharing independent of file order.
 	var source_key := JSON.stringify(recipe, "", true)
+	var base_recipe := recipe.duplicate()
+	base_recipe.erase("albedo_tint")
+	base_recipe["parallax"] = recipe.get("original_parallax", recipe.get("parallax", true))
+	base_recipe.erase("original_parallax")
+	var base_key := JSON.stringify(base_recipe, "", true)
 	var source = sources.get(source_key)
+	if not source and sources.has(base_key):
+		source = sources[base_key].with_parallax(recipe.get("parallax", true)).with_albedo_tint(tint)
+		sources[source_key] = source
 	if not source:
 		var maps := {}
 		for channel in recipe.maps:
@@ -59,8 +88,11 @@ static func decode(value: Variant, reader: ZIPReader, entries: PackedStringArray
 			if not result.ok: return result
 			maps[channel] = result.image
 		if not recipe.get("displacement", {}) is Dictionary: return _error("Invalid displacement settings.")
-		source = Source.create(Color(color[0], color[1], color[2], color[3]), recipe.roughness, recipe.metallic, maps, recipe.get("ao", 1.0), recipe.get("displacement", {}))
+		source = Source.create(Color(color[0], color[1], color[2], color[3]), recipe.roughness, recipe.metallic, maps, recipe.get("ao", 1.0), recipe.get("displacement", {}), recipe.get("original_parallax", recipe.get("parallax", true)))
 		if not source: return _error("Unsupported material source data.")
+		if not defaults.is_empty(): source.set_meta(Source.DEFAULTS_META, defaults)
+		sources[base_key] = source
+		source = source.with_parallax(recipe.get("parallax", true)).with_albedo_tint(tint)
 		sources[source_key] = source
 	var mask := _read_image(value.get("coverage"), reader, entries, true)
 	if not mask.ok: return mask

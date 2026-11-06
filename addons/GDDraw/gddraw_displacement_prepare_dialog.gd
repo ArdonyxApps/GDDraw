@@ -14,7 +14,7 @@ var _original_triangles := 0
 var _snapshot_error := ""
 var _invalidated := false
 
-func configure(data: Dictionary) -> void:
+func configure(data: Dictionary, subdivide := false) -> void:
 	captured = data
 	title = "Prepare displacement edges"
 	ok_button_text = "Prepare"
@@ -23,6 +23,10 @@ func configure(data: Dictionary) -> void:
 	layout.custom_minimum_size.x = 520
 	layout.size.x = 520
 	add_child(layout)
+	var object_label := Label.new()
+	object_label.text = "Object: " + ", ".join(PackedStringArray(data.changes.map(func(change): return str(change.node.name))))
+	object_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	layout.add_child(object_label)
 	var row := HBoxContainer.new()
 	layout.add_child(row)
 	var label := Label.new()
@@ -68,6 +72,9 @@ func configure(data: Dictionary) -> void:
 		preparation_requested.emit(captured, _results)
 		queue_free())
 	canceled.connect(queue_free)
+	if subdivide:
+		density.select(1)
+		_requested = density.get_item_id(1)
 	_refresh()
 
 func _refresh() -> void:

@@ -22,6 +22,11 @@ static func frame_sharing_key(material: Material) -> String:
 static func paint_material(session) -> StandardMaterial3D:
 	var material := Library.Displacement.standard(session.material)
 	if not material: return null
+	if material.get_meta(Library.Displacement.DISABLED, false):
+		# Capture the retained channels/settings without changing the scene material.
+		material = material.duplicate()
+		Library.Source.HeightMap.set_parallax(material, material.get_meta(Library.Source.HeightMap.PARALLAX, true))
+		Library.Displacement.attach(material, material.get_meta(Library.Displacement.SUSPENDED_SETTINGS, {}))
 	var neutral_emission := material.emission_enabled and material.emission_texture == null and material.emission.r == 0.0 and material.emission.g == 0.0 and material.emission.b == 0.0
 	var geometry: Mesh = session.get("mesh_snapshot")
 	var surface = session.get("target")
@@ -59,6 +64,8 @@ static func sharing_key(material: Material) -> String:
 	var parts := PackedStringArray([material.get_class()])
 	var displacement := Library.Displacement.settings(material)
 	if not displacement.is_empty(): parts.append(JSON.stringify(displacement))
+	if material.get_meta(Library.Displacement.DISABLED, false):
+		parts.append("displacement_disabled:" + JSON.stringify(material.get_meta(Library.Displacement.SUSPENDED_SETTINGS, {})))
 	for property in material.get_property_list():
 		var name: String = property.name
 		if not (int(property.usage) & PROPERTY_USAGE_STORAGE): continue
@@ -84,6 +91,7 @@ static func inspect_members(members: Array) -> Dictionary:
 		if not captures.has(capture_key): captures[capture_key] = Library.resolve(material)
 		var resolved: Dictionary = captures[capture_key]
 		if not resolved.ok: return _error("Material painting: " + resolved.message)
+		resolved["displacement_disabled"] = material.get_meta(Library.Displacement.DISABLED, false) == true
 		if session.uv_vertices.is_empty() or is_zero_approx(resolved.scale.x) or is_zero_approx(resolved.scale.y):
 			return _error("Material painting requires usable UV1 coordinates.")
 		for uv in session.uv_vertices:
@@ -93,6 +101,7 @@ static func inspect_members(members: Array) -> Dictionary:
 			if not resolved.repeat and (mapped.x < -0.00001 or mapped.y < -0.00001 or mapped.x > 1.00001 or mapped.y > 1.00001):
 				return _error("UV1 extends outside 0–1. Enable texture repeat on the scene material to paint tiled UVs.")
 		var key: String = resolved.source.get_fingerprint() + JSON.stringify([resolved.scale.x, resolved.scale.y, resolved.offset.x, resolved.offset.y, resolved.repeat])
+		if resolved.displacement_disabled: key += ":displacement_disabled"
 		var tint := Color(material.albedo_color.r, material.albedo_color.g, material.albedo_color.b, 1.0)
 		if tint != Color.WHITE: key += var_to_str(tint)
 		if first.is_empty():
@@ -132,6 +141,7 @@ static func convert(target, surface: Dictionary) -> bool:
 	target.binding["material_surface_key"] = surface.key
 	target.binding["material_texture_repeat"] = bool(surface.get("repeat", false))
 	if not surface.get("displacement", {}).is_empty(): target.binding["material_displacement"] = surface.displacement.duplicate()
+	if surface.get("displacement_disabled", false): target.binding["material_displacement_disabled"] = true
 	return true
 
 

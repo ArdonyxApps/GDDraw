@@ -19,7 +19,7 @@ Material Brush/Eraser/Fill supports 2D documents and compatible imported 3D surf
 - Normal maps, UV1 ambient occlusion, and height parallax are supported. Normal strength is limited to 0–1 and height depth to 0–16. Parallax does not move mesh geometry or picking coordinates.
 - Supported CSG painting is limited to generated geometry and material configurations that provide deterministic triangle UVs.
 - Multi-material generated CSG results must be prepared outside GDDraw.
-- `CSGTorus3D` creation is deferred because its generated seam triangles can interpolate across unrelated texture regions.
+- `CSGTorus3D` creation is deferred because its generated seam triangles can interpolate across unrelated texture regions. Native `TorusMesh` is supported through **Create Mesh…**.
 
 ## Import and procedural materials
 

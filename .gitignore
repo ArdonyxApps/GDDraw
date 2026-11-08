@@ -18,86 +18,17 @@ mono_crash.*.json
 # GDDraw-generated user content
 /gddraw/
 
+# Materials Folder
+bk_assets/*
+
 # Local Godot development and test content
 /local_test/*
 !/local_test/.gdignore
-/tests/*
-!/tests/.gdignore
-!/tests/README.md
-!/tests/test_material_feedback.gd
-!/tests/test_tool_limits.gd
-!/tests/test_cross_object_gesture.gd
-!/tests/test_panel_host.gd
-!/tests/test_documentation.gd
-!/tests/test_palettes.gd
-!/tests/test_gradients.gd
-!/tests/test_text_layers.gd
-!/tests/test_layer_workflows.gd
-!/tests/test_palette_startup.gd
-!/tests/test_material_model.gd
-!/tests/test_material_persistence.gd
-!/tests/test_material_tools.gd
-!/tests/test_material_3d.gd
-!/tests/test_material_export.gd
-!/tests/test_material_save_performance.gd
-!/tests/test_albedo_batch_save.gd
-!/tests/test_material_sharing.gd
-!/tests/test_material_tint.gd
-!/tests/test_material_adjustments.gd
-!/tests/test_model_tools.gd
-!/tests/test_material_assignment.gd
-!/tests/material_fixtures.gd
-!/tests/material_test_dock.gd
-!/tests/test_material_library_updates.gd
-!/tests/test_material_tiling.gd
-!/tests/test_material_performance.gd
-!/tests/test_mixed_paint_performance.gd
-!/tests/test_material_paint_prepare.gd
-!/tests/test_material_fill.gd
-!/tests/test_material_responsive.gd
-!/tests/test_material_scene_compatibility.gd
-!/tests/test_material_reorder.gd
-!/tests/test_material_ui.gd
-!/tests/test_material_import.gd
-!/tests/test_material_grouping.gd
-!/tests/test_material_jobs.gd
-!/tests/test_material_preview_render.gd
-!/tests/test_material_displacement.gd
-!/tests/test_displacement_toggles.gd
-!/tests/test_displacement_materials.gd
-!/tests/test_displacement_edges.gd
-!/tests/test_displacement_workflow.gd
-!/tests/test_displacement_override.gd
-!/tests/test_displacement_preflight.gd
-!/tests/test_displacement_subdivision.gd
-!/tests/test_displacement_center.gd
-!/tests/test_displacement_portable.gd
-!/tests/test_displacement_shading.gd
-!/tests/test_material_selection.gd
-!/tests/test_material_detail.gd
-!/tests/test_normal_composite.gd
-!/tests/test_material_refinement.gd
-!/tests/test_material_refinement_queue.gd
-!/tests/test_material_sparse.gd
-!/tests/test_material_compute.gd
-!/tests/test_material_stroke_baseline.gd
-!/tests/test_material_seed.gd
-!/tests/test_material_pool.gd
-!/tests/test_material_async_export.gd
-!/tests/test_material_first_press.gd
-!/tests/test_material_stress.gd
-!/tests/test_material_uploads.gd
-!/tests/test_material_height.gd
-!/tests/test_height_precision.gd
-!/tests/test_material_editing.gd
-!/tests/test_library_references.gd
-!/tests/test_search_folders.gd
-!/tests/test_blend_images.gd
-!/tests/test_roughness_invert.gd
-!/tests/test_material_parallax.gd
-!/tests/test_material_channel_view.gd
-!/tests/test_material_tint.gd
+tests/*
 /resources/
+
+# BlendKit Plugin
+/addons/blendkit/*
 
 # Local Godot AI/MCP editor integration
 /addons/godot_ai/
@@ -105,8 +36,3 @@ mono_crash.*.json
 
 # Local release archives
 releases/*.zip
-
-!/tests/test_material_progressive.gd
-!/tests/test_material_quality.gd
-!/tests/test_material_crossing.gd
-!/tests/test_material_handoff.gd

@@ -16,6 +16,27 @@ You can also drag a model from Godot's FileSystem into the 3D view. GDDraw adds 
 
 Empty `MeshInstance3D` material slots use the same confirmed material/texture creation flow as supported CSG. The new material belongs to the instance's surface assignment, leaving shared Mesh resources and other objects intact.
 
+## Create a painting primitive
+
+With no active 3D texture session, the start card offers **Create CSG…** and **Create Mesh…** below **Use Selected 3D Object**. Both buttons use the same compact dialog:
+
+- **Scene:** **Add to current scene** uses the edited 3D scene. **Create new scene** asks for a new `.tscn` location, saves a standalone 3D scene, and opens it in a separate editor tab. It works even without an open scene, and leaves other scenes intact.
+- **Shape:** CSG offers Box, Sphere, and Cylinder. MeshInstance3D offers Box, Capsule, Cylinder, Plane, Prism, Quad, Sphere, and Torus. Plane lies horizontally; Quad faces vertically, and both use a double-sided material.
+- **Texture resolution:** 128, 256, 512, 1,024, or 2,048 pixels per side, defaulting to 512. This creates a new opaque-white Albedo PNG in the configured image folder.
+- **Mesh detail:** Low, Medium, or High where supported. Mesh primitives gain segments/subdivisions; procedural CSG spheres/cylinders gain radial detail. CSG boxes keep native geometry and do not show this field.
+
+The Scene choice defaults to **Add to current scene** when an edited 3D scene is available. Otherwise, it defaults to **Create new scene**, so you can begin without an existing scene. New scenes open alongside your existing tabs, retaining their unsaved changes.
+
+**Create** adds a scene-owned node with its own material and texture, then opens it in GDDraw and frames it. Unsaved document/session checks still apply when switching to the new target. If you cancel that switch, your artwork remains open and the created node stays in the scene for later use.
+
+Adding to the current scene is one editor undo action. Undo removes the node while retaining its generated PNG; redo restores the same node and texture. Save that scene to retain created objects. A new scene starts with the primitive already saved as its initial contents. Canceling creation or the new-scene save chooser writes nothing; existing scene files are never overwritten.
+
+Texture pixels, mesh density, and UV layout are separate. More detail does not add texture pixels or repack UVs. Cylinder caps can need additional subdivision for fine displacement; use **Model tools and status** where appropriate. CSG shapes remain editable until an explicit bake/preparation action creates a static copy.
+
+The existing **Godot > Create Textured CSG3D…** command remains available for creating CSG from the current image, including its selection and collision options.
+
+The picker lists built-in geometric primitives. ArrayMesh and ImmediateMesh need supplied geometry, PlaceholderMesh is a placeholder, and PointMesh has no triangle surface to texture-paint. TextMesh and particle-trail meshes require their own content/setup workflows and are not offered by this creation dialog. Existing project meshes can still be imported where their geometry and UVs are compatible.
+
 ## Imported hierarchy
 
 GDDraw includes the selected compatible objects in one coordinated Layers hierarchy. Object rows use Godot node icons, and material rows use concise names such as `MAT_0 · Albedo`.

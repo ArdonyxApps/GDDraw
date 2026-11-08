@@ -21,6 +21,19 @@ This page covers installation and the shortest paths to a first 2D drawing or 3D
 
 The default PNG folder is `res://gddraw/images`. The destination can be changed under **Edit > Preferences**.
 
+## Start with a paint-ready 3D primitive
+
+1. Switch GDDraw to **3D** or Split View.
+2. Beneath **Use Selected 3D Object**, choose **Create CSG…** or **Create Mesh…**.
+3. Choose **Add to current scene** for an open 3D scene, or **Create new scene**. Choose a shape and **Texture resolution**. New textures default to 512 × 512 px.
+4. Set **Mesh detail** where available. It adds geometry; the texture resolution controls painting pixels. CSG boxes keep their editable native geometry.
+5. Choose **Create**. For a new scene, choose a new `.tscn` save location; GDDraw saves it and opens it in a separate tab. The object has its own material/Albedo PNG and opens for painting with the preview framed. Unsaved drawings receive the normal transition prompt first.
+6. Save the Godot scene after adding to an existing scene or making further changes. Save `.gddraw` for editable artwork, and export/assign the painted material when ready.
+
+No existing scene is required: creation defaults to a new scene when there is no edited 3D scene. Canceling the new-scene save chooser creates no files or objects. See [Create a painting primitive](3d-painting.md#create-a-painting-primitive) for scene destinations and saving behavior.
+
+CSG offers Box, Sphere, and Cylinder. Mesh creation offers Box, Capsule, Cylinder, Plane, Prism, Quad, Sphere, and Torus, with detail presets for each. CSG remains procedural; use model tools later for supported static preparation or subdivision. **Godot > Create Textured CSG3D…** retains the separate workflow for assigning the current drawing to a CSG shape.
+
 ## Paint your first material
 
 1. Choose Brush and change **Color** to **Material** in the tool options. The Materials panel opens.

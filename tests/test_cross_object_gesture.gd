@@ -27,9 +27,9 @@ class InputDock:
 		var started := Time.get_ticks_usec()
 		super._refresh_material_3d_previews()
 		if measure_history: history_stages["material_preview_ms"] = (Time.get_ticks_usec() - started) / 1000.0
-	func _sync_canvas_to_active_layer(preserve := false, fast := false) -> bool:
+	func _sync_canvas_to_active_layer(preserve := false, fast := false, material_context: Dictionary = {}) -> bool:
 		var started := Time.get_ticks_usec()
-		var result := super._sync_canvas_to_active_layer(preserve, fast)
+		var result := super._sync_canvas_to_active_layer(preserve, fast, material_context)
 		if measure_history: history_stages["canvas_ms"] = (Time.get_ticks_usec() - started) / 1000.0
 		return result
 	func _sync_3d_paint_view(preserve_camera := false, texture_image: Image = null) -> void:

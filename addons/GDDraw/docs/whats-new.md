@@ -4,100 +4,52 @@ New features, improvements, and fixes in GDDraw, with the latest version first. 
 
 ## 0.5.0 — Material painting, smarter imports, and model tools
 
-Paint reusable materials directly in 2D documents and on compatible 3D objects,
-with six texture channels, displacement controls, and a project material library.
+Paint complete materials in 2D and on compatible 3D objects, import packed textures from `.blend` files without installing Blender, and create paint-ready objects without leaving GDDraw.
 
-### Paint and save complete materials
+### Materials and texture painting
 
-- Switch Brush, Eraser, and Fill between **Color** and **Material**. Paint Albedo,
-  Roughness, Metallic, Normal, AO, and Height together through one coverage mask.
-- Build Material layers with selections, opacity, groups, UV scale and offset,
-  repeat, and undo/redo. Replace a layer's material while retaining its painted coverage.
-- Paint across compatible objects and repeating UV boundaries. Imported surface
-  settings and tint are retained; objects sharing an albedo texture can keep
-  separate layer stacks when their material settings differ.
-- Save editable materials and coverage in `.gddraw` projects. Export channel
-  textures and a reusable Godot material from 2D or use **Export & Assign** for
-  3D objects. Later saves can update that material at its existing path.
+- Paint **Albedo, Roughness, Metallic, Normal, AO, and Height** together with Brush, Eraser, and Fill. Material layers support editable coverage, opacity, groups, selections, placement, and undo/redo; replace a material without repainting its coverage.
+- Paint across compatible objects and repeating UV boundaries while retaining imported tint and surface settings. Shared Albedo textures can have separate stacks when surface settings differ.
+- Double-click a material or choose **Quick adjustments** for available tint, placement, repeat, parallax, and surface displacement. Apply/Cancel, changed-value indicators, tile settings badges, and **Reset Material** manage adjustments without changing the library asset.
+- Preview assigned channels with shared zoom, pan, and fit controls. Thumbnails show authored displacement; aligned controls and clearer sections improve editing. New materials and re-imports clear stale previews.
+- Save editable artwork in `.gddraw`; export channel textures and a reusable Godot material, or **Export & Assign** to 3D objects. Later saves can update existing paths and reuse unchanged outputs. PNG exports contain flattened Albedo only.
 
-See [Materials](materials.md) for the painting and export walkthrough.
+See [Materials](materials.md) for painting, adjustments, and export.
 
-### A material library that fits your project
+### Easier material imports, including .blend files
 
-- Create or import materials with **+**. Drag existing project materials into the
-  library without moving their files. Material references track Godot resource
-  UIDs where available; missing entries offer **Locate File**.
-- Add multiple search folders for **materials, palettes, and fonts** under
-  **Preferences > Files**. Keep assets in the folders you already use.
-- Import texture images, folders, ZIP packs, or packed texture images from
-  `.blend` files. Packed Blender textures can be recovered without installing Blender.
-  Blender shader graphs, procedural effects, and unsupported channels such as
-  emission are not converted.
-- Improved filename matching recognizes common channel names, OpenGL/DirectX
-  normals, and Smoothness maps. Smoothness enables an editable Roughness **Invert**
-  control; DirectX normals are converted automatically.
-- Precision and copy suffixes no longer split matching maps into separate sets.
-  When names are uncertain, import marks likely companion maps **(suggested)**.
-  **Use Suggested Maps** fills unassigned channels with one candidate while preserving
-  existing choices. Duplicate maps remain an explicit choice.
-- Source and save locations are visible while importing or editing, and copies
-  can be saved beside the original. Removing a library entry keeps its original
-  material and textures. No sample materials are bundled.
+- **Import packed image textures directly from `.blend` files without installing Blender.** Review the recovered maps, choose their channels, and create a material ready to paint with in GDDraw.
+- Bring in individual images, whole texture folders, or ZIP packs. Automatic filename matching groups related maps and recognizes common channel names; **Use Suggested Maps** helps fill missing channels while leaving uncertain matches reviewable. Smoothness enables Roughness **Invert**, and DirectX normals convert automatically.
+- Link existing project materials without moving their files. UID tracking and **Locate File** help maintain references; removing a library entry preserves the source files. The library starts empty, ready for your own materials.
 
-### Quicker adjustments and clearer previews
+`.blend` import recovers packed images; Blender shader graphs and procedural effects are not converted. See [Importing materials](materials.md#importing-a-material) for supported inputs and the review workflow.
 
-- Double-click a material or choose **Quick adjustments** from its context menu.
-  Adjust Albedo tint when an Albedo texture is present, placement, repeat, and
-  available parallax and surface displacement settings with **Apply** and **Cancel**.
-- Adjusted tiles show a settings badge. Review changed values or use **Reset Material**
-  to restore the saved defaults without creating another library asset.
-- Inspect individual texture channels in both quick settings and New/Edit/Import.
-  The **Preview** dropdown lists assigned channels, with zoom, pan, and fit controls.
-  Material thumbnails and sphere previews show authored displacement automatically.
-- Material authoring has clearer section headers, aligned channel controls, and
-  compact location buttons. Starting a new material or re-importing clears stale previews.
+### Faster 3D setup and model tools
 
-### Model tools and displacement guidance
+- Use **Create CSG…** or **Create Mesh…** in the empty 3D view. **Add to current scene** supports undo/redo; **Create new scene** saves a `.tscn` and opens a separate tab, preserving existing scenes and unsaved changes. Objects open ready for painting with configurable texture resolution and mesh detail.
+- Create editable CSG boxes, spheres, and cylinders, or Mesh primitives: Box, Capsule, Cylinder, Plane, Prism, Quad, Sphere, and Torus. Painting resolution and geometry detail are independent.
+- Drag FBX, GLB, or glTF models into the 3D editor through editor undo. Meshes with empty material slots can use the confirmed material/texture creation flow.
+- Open **Model tools and status** for edge preparation, subdivision, and displacement guidance. A colored dot highlights warnings; unsupported meshes, including skinned meshes, explain their limitations.
+- Disable/re-enable displacement per painted surface without changing the library material or losing Height. Displacement and parallax are independent; parallax defaults off for new imports. Exported displacement works outside GDDraw without the plugin.
 
-- Drag FBX, GLB, or glTF files into the 3D editor to add a model to the scene through
-  editor undo. Meshes with empty material slots can use the material/texture creation flow.
-- Open the model-tools button for object status, edge preparation, subdivision,
-  and available displacement actions. A colored status dot highlights warnings;
-  clicking the status line opens the same menu with guidance.
-- Prepare supported static meshes to preserve sharp joins, open edges, and UV seams
-  during displacement. Unsupported meshes, including skinned meshes, explain why
-  preparation is unavailable. Surface displacement can be disabled and re-enabled
-  without modifying the library material or losing its height map.
-- **Displacement** and **Use parallax** are separate settings. Parallax is off for
-  new texture imports, so retaining a height map does not force the texture-shifting
-  effect. Saved displacement materials render outside GDDraw without the plugin.
+See [Create a painting primitive](3d-painting.md#create-a-painting-primitive) and [Painting in 3D](3d-painting.md).
 
-### Smoother loading and safer saves
+### Workflow fixes and performance
 
-- Material thumbnails load for visible tiles and nearby rows, then stay cached.
-  Adding or removing a material preserves unchanged previews, loaded brushes, and
-  pending work instead of reloading the library.
-- Loading text, progress bars, and status indicators give feedback while preparing
-  material brushes. Painting reuses completed channel textures and updates affected
-  regions; material saves can reuse unchanged texture outputs.
-- PNG **Save As** now updates the visible material assignment and protects other
-  objects sharing the original material. Partial assignments beneath a mesh-wide
-  override require review of all affected surfaces.
-- Improved startup ordering keeps icon imports and test-only scripts from causing
-  addon startup parse errors.
+- Fixed hidden or captured cursors surviving import/rescan dialogs and focus changes. Pointer navigation releases cleanly when interrupted, without requiring an extra right-click or switching applications.
+- Undo and redo retain the material you are browsing, including its quick-setting drafts and preview navigation, while restoring painted marks and layer values.
+- Fixed Layers controls: lock/visibility stay aligned with long names, **Delete** stays inside its toolbar, and row/toolbar lock states stay synchronized. Visibility, disclosure, and drag actions avoid accidental renaming.
+- Visible/nearby material thumbnails load on demand and stay cached when adding or removing entries. Painting reuses channel textures and updates affected regions; loading text, progress bars, and status indicators show brush preparation.
+- PNG **Save As** updates the visible material while protecting other objects sharing it. Partial assignments beneath a mesh-wide override require review of affected surfaces.
+- Improved startup ordering keeps icon imports and test-only scripts from causing addon startup parse errors.
 
 ### Preferences and upgrading
 
-- Brush and Text maximum sizes default to **256 px** and can be raised to **1,024 px**
-  under **Preferences > Tools**. Brush > Material also provides a maximum displacement
-  setting, defaulting to **1.0** and adjustable up to **10.0**.
-- Existing layered projects remain readable. Use `.gddraw` to retain editable
-  material layers; ordinary PNG output contains flattened Albedo only.
-- Save the Godot scene after assigning exported materials or preparing model geometry
-  to retain those scene changes.
+- Add search folders for **materials, palettes, and fonts** under **Preferences > Files**. Import/edit dialogs show file locations; material copies can be saved beside the original.
+- Brush and Text maximum sizes default to **256 px** and can be raised to **1,024 px** under **Preferences > Tools**. Brush > Material provides a maximum displacement setting, defaulting to **1.0** and adjustable up to **10.0**.
+- Existing layered projects remain readable. Save the Godot scene after assigning exported materials, adding objects to an existing scene, or preparing geometry to retain those changes.
 
-Learn more in [Materials](materials.md), [Painting in 3D](3d-painting.md),
-[Preferences](preferences.md), and [Saving and Files](saving-and-files.md).
+Learn more in [Layers](layers.md), [Preferences](preferences.md), and [Saving and Files](saving-and-files.md).
 
 ## 0.4.0 — Palettes, editable tools, and flexible panels
 

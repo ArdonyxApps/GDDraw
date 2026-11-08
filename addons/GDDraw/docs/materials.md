@@ -30,6 +30,8 @@ Materials and Palettes have independent rail toggles. Their tabs and split posit
 
 ## Try it on a model
 
+For a quick start without an existing model, use **Create CSG…** or **Create Mesh…** in the empty 3D view. Choose a shape, texture resolution, and available mesh detail, then **Create** to add it to the scene and open it for painting. See [Painting in 3D](3d-painting.md) for supported shapes, undo, and saving.
+
 Drag a model from Godot's FileSystem into GDDraw's 3D view. Imported FBX, glTF/GLB, OBJ, DAE, and other supported 3D scene/mesh resources can be used without first placing an instance in the scene. The drop adds an undoable instance to the current edited scene and opens the surface/hierarchy picker. Save the Godot scene to retain the object and its assigned material.
 
 External FBX, GLB, and glTF files can also be dropped from the operating system; Godot's built-in readers load them without Blender. Keep referenced textures and buffers alongside external model files. Other external formats must first be imported through Godot's FileSystem. Source files are retained in their location. Meshes without usable UVs still need UV preparation before texture painting.
@@ -87,6 +89,8 @@ For a 2D document, **Export Painted Material…** creates the same six textures 
 Changing the panel preview channel leaves the canvas and model unchanged. Painting still affects shared coverage of **all six channels**. Panel previews show the selected material with its placement, independently of coverage and other layers. Roughness runs from smooth black to rough white; metallic runs from nonmetal black to metal white.
 
 ## Choosing versus replacing
+
+Undo and redo restore artwork and layer values while keeping the material you are browsing selected. Quick settings refresh restored values when you are editing the same layer; selecting a layer explicitly still opens its material for editing.
 
 Choosing another library material prepares it for the **next stroke**, which creates a new layer by default. It does not change existing artwork.
 

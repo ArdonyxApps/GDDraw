@@ -4,6 +4,7 @@ extends Control
 
 const StrokeCoverage := preload("res://addons/GDDraw/gddraw_stroke_coverage.gd")
 const ToolLimits := preload("res://addons/GDDraw/gddraw_tool_limits.gd")
+const PointerInput := preload("res://addons/GDDraw/gddraw_pointer_input.gd")
 
 signal stroke_committed(previous_image: Image)
 signal drawing_gesture_finished()
@@ -603,6 +604,7 @@ var _floating_history_recorded := false
 var _shift_constrain := false
 var _mouse_hidden_by_canvas := false
 var _previous_mouse_mode := Input.MOUSE_MODE_VISIBLE
+var _pointer_input_suspended := false
 var _eraser_restore_image: Image
 var _external_hover_visible := false
 var _external_hover_uv := Vector2.ZERO
@@ -700,12 +702,15 @@ func _notification(what: int) -> void:
 		if _gradient_worker and _gradient_worker.is_started(): _gradient_worker.wait_to_finish()
 		_gradient_worker = null
 		_set_canvas_mouse_hidden(false)
-	elif what == NOTIFICATION_WM_WINDOW_FOCUS_OUT:
-		_gradient_drag_handle = -1
-		_gradient_drag_stop = -1
+	elif what in [NOTIFICATION_WM_WINDOW_FOCUS_OUT, NOTIFICATION_APPLICATION_FOCUS_OUT]:
+		release_pointer_input()
+	elif what == NOTIFICATION_VISIBILITY_CHANGED and is_inside_tree() and not is_visible_in_tree():
+		release_pointer_input()
 
 
 func _process(delta: float) -> void:
+	if not _pointer_input_suspended and PointerInput.is_blocked(self):
+		release_pointer_input()
 	_advance_gradient_preview()
 	_flush_live_composite_refresh()
 	if not _has_text_draft or not _text_editor:
@@ -3615,6 +3620,11 @@ func _draw_brush_coverage_preview(center: Vector2i, color: Color) -> void:
 
 # Input routing and high-level tool dispatch.
 func _gui_input(event: InputEvent) -> void:
+	if PointerInput.is_blocked(self):
+		release_pointer_input()
+		return
+	if event is InputEventMouseMotion or event is InputEventMouseButton:
+		_pointer_input_suspended = false
 	if _gradient_base and event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
 		cancel_gradient()
 		gradient_gesture_finished.emit()
@@ -7543,18 +7553,40 @@ func _make_display_image(editable_image: Image) -> Image:
 	return display_image
 
 
+func release_pointer_input() -> void:
+	_pointer_input_suspended = true
+	_set_canvas_mouse_hidden(false)
+	_is_panning = false
+	_canvas_scrollbar_dragging = false
+	_gradient_drag_handle = -1
+	_gradient_drag_stop = -1
+	_text_drag_mode = TextDragMode.NONE
+	_is_selecting = false
+	_is_lasso_selecting = false
+	if _is_transforming_selection: _cancel_selection_transform()
+	# Finish an ordinary stroke at its last accepted position. Never keep
+	# drawing after a modal consumes its mouse-up; keep editable drafts intact.
+	_end_stroke()
+	_clear_preview()
+	mouse_default_cursor_shape = _get_base_cursor_shape()
+
 func _set_canvas_mouse_hidden(hidden: bool) -> void:
 	if hidden:
+		if _pointer_input_suspended or PointerInput.is_blocked(self): return
 		if _mouse_hidden_by_canvas:
 			return
+		# Captured/hidden modes may belong to Godot's editor or another preview.
+		# Saving one here can reinstate its stale capture after an import dialog.
+		if Input.mouse_mode not in [Input.MOUSE_MODE_VISIBLE, Input.MOUSE_MODE_CONFINED]: return
 		_previous_mouse_mode = Input.mouse_mode
-		Input.mouse_mode = Input.MOUSE_MODE_HIDDEN
+		Input.mouse_mode = PointerInput.hidden_mode(_previous_mouse_mode)
 		_mouse_hidden_by_canvas = true
 		return
 
 	if not _mouse_hidden_by_canvas:
 		return
-	Input.mouse_mode = _previous_mouse_mode
+	if Input.mouse_mode == PointerInput.hidden_mode(_previous_mouse_mode):
+		Input.mouse_mode = PointerInput.visible_mode(_previous_mouse_mode)
 	_mouse_hidden_by_canvas = false
 
 

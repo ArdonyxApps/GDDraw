@@ -18,9 +18,16 @@ disposable project containing `addons/GDDraw/` and `tests/` for tests that write
 fixtures or change project settings. Keep that project's cache separate from an
 open editor, especially when checking multiple Godot versions.
 
+`test_pointer_input.gd` requires a native display and checks mouse-mode ownership,
+embedded/native modal interruptions, focus loss, missed navigation releases,
+external reimports, and cursor release before filesystem scans. It skips headless
+runs because the dummy display cannot set real hidden/captured mouse modes.
+
 `test_material_adjustments.gd` checks quick tint/mapping/parallax changes, tile
 badges and context actions, saved-default resets after reopening, and layer undo.
 Run it without `--headless` to also capture the quick settings and section headers.
+It also checks that undo/redo retain the browsed material, drafts, preview navigation,
+and pending loads while restoring coverage and values on the edited layer.
 `test_displacement_override.gd` checks disabling and restoring displacement on a
 painted surface, including the quick settings action after reopening a saved asset.
 `test_model_tools.gd` checks empty mesh material creation, dropped PackedScenes,
@@ -48,3 +55,14 @@ and empty-library cleanup. Run without `--headless` to also verify tint renderin
 
 After adding `.gdignore` to an already-open project, restart the editor to verify
 a fresh startup. Existing error messages can remain in the current editor log.
+
+`test_primitive_creation.gd` checks paint-ready CSG/Mesh primitives, bounded resolution
+and density choices, usable painting UVs, file/scene ownership, undo/redo, cancellation,
+scene changes, automatic session opening, and unsaved-artwork protection. Native runs
+also save dialog and viewport screenshots. `test_textured_csg_creation.gd` verifies
+the existing current-image CSG workflow remains compatible.
+The primitive suite also checks Capsule/Prism/Quad/Torus density, direct ray and
+UV painting queries, double-sided Quad materials, and native Torus UV seam safety.
+It also checks current/new scene destinations, saved standalone CSG/Mesh reopening,
+save-chooser cancellation, existing-file protection, and automatic painting without
+an existing 3D scene.

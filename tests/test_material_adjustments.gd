@@ -165,6 +165,7 @@ func _run() -> void:
 	panel.queue_free()
 	await process_frame
 	await layer_parallax()
+	await history_keeps_material(folder)
 	print("Material adjustments: %d assertions, %d failures" % [assertions, failures])
 	quit(0 if failures == 0 else 1)
 
@@ -194,5 +195,94 @@ func layer_parallax() -> void:
 	dock._redo()
 	target = dock._layer_session.get_active_target()
 	check(target.find_node(id).material_payload.get_source().get_parallax() and panel.quick_parallax.button_pressed, "redo restores applied parallax and quick toggle")
+	dock.queue_free()
+	await process_frame
+
+func history_keeps_material(folder: String) -> void:
+	var dock = load("res://addons/GDDraw/gddraw_dock.gd").new()
+	root.add_child(dock)
+	for frame in 5: await process_frame
+	dock._layer_session.initialize_2d(Vector2i(8, 8))
+	dock._sync_canvas_to_active_layer()
+	dock._canvas.brush_size = 1
+	dock._canvas.material_strength = 1.0
+	var first = Source.create(Color.RED)
+	var second = Source.create(Color.WHITE, 1.0, 0.0, {&"albedo": solid(Vector2i(4, 4), Color.BLUE), &"heightmap": solid(Vector2i(4, 4), Color(0.6, 0, 0), Image.FORMAT_RF)}, 1.0, {}, false)
+	var path := folder.path_join("HistoryPending.res")
+	check(ResourceSaver.save(Library.material_from_choice({"name": "Pending material", "source": second}), path) == OK, "history fixture saves a loadable material")
+	var panel = dock._material_panel
+	panel.library.entries.clear()
+	panel.library.entries.append({"name": "First material", "source": first})
+	panel.library.entries.append({"name": "Current material", "source": second})
+	panel.library.entries.append({"name": "Pending material", "path": path})
+	panel.grid.set_entries(panel.library.entries)
+	panel._choose(0)
+	stroke(dock, Vector2i(2, 2))
+	stroke(dock, Vector2i(3, 3))
+	var target = dock._layer_session.get_active_target()
+	var first_id: String = target.selected_layer_id
+	panel._choose(1)
+	panel.settings_button.button_pressed = true
+	panel.preview_mode.select(1)
+	panel.preview_mode.item_selected.emit(1)
+	panel.scale_x.value = 3
+	panel.albedo_tint.color = SHADE
+	panel.quick_parallax.button_pressed = true
+	var generation: int = panel.selection._generation
+	panel.zoom.set_zoom(2.0)
+	panel.channel_preview.pan_offset = Vector2(12, -7)
+	dock._set_material_mode(false)
+	dock._undo()
+	target = dock._layer_session.get_active_target()
+	check(target.find_node(first_id).material_payload.get_coverage_copy().get_pixel(3, 3).r == 0 and target.find_node(first_id).material_payload.get_coverage_copy().get_pixel(2, 2).r > 0, "undo changes painted marks on the earlier material")
+	check(panel.chosen.name == "Current material" and panel.chosen.source == second and panel.grid.selected_index == 1, "undo preserves the current material and selected library tile")
+	check(panel.scale_x.value == 3 and panel.albedo_tint.color == SHADE and panel.quick_parallax.button_pressed and panel.preview_mode.selected == 1, "undo preserves current quick-setting drafts and preview channel")
+	check(panel.zoom.value == 2.0 and panel.channel_preview.pan_offset == Vector2(12, -7), "undo retains material preview zoom and pan")
+	check(panel.selection._generation == generation and not panel._editing_layer and not dock._material_mode, "undo preserves brush mode and does not restart material selection or edit the historical layer")
+	dock._redo()
+	target = dock._layer_session.get_active_target()
+	check(target.find_node(first_id).material_payload.get_coverage_copy().get_pixel(3, 3).r > 0, "redo restores the earlier material's painted marks")
+	check(panel.chosen.source == second and panel.grid.selected_index == 1 and panel.scale_x.value == 3 and panel.preview_mode.selected == 1 and not dock._material_mode, "redo preserves browsing choice, drafts, preview, and Color mode")
+	check(panel.zoom.value == 2.0 and panel.channel_preview.pan_offset == Vector2(12, -7), "redo retains material preview zoom and pan")
+	dock._set_material_mode(true)
+	stroke(dock, Vector2i(4, 4))
+	target = dock._layer_session.get_active_target()
+	var second_id: String = target.selected_layer_id
+	check(second_id != first_id and target.find_node(second_id).material_payload.get_source().get_fingerprint() == second.get_fingerprint(), "next stroke still uses the material chosen before history navigation")
+	dock._undo()
+	check(panel.chosen.source == second and not panel._editing_layer and dock._layer_session.get_active_target().selected_layer_id == first_id, "undoing layer creation keeps its material as the brush and detaches quick edits from the older layer")
+	dock._redo()
+	check(panel.chosen.source == second and not panel._editing_layer, "redoing layer creation does not implicitly select its material for layer editing")
+	panel._choose(2)
+	check(panel.selection_loading, "file-backed material begins a pending selection")
+	var pending_generation: int = panel.selection._generation
+	dock._undo()
+	check(panel.selection_loading and panel.chosen.is_empty() and panel.grid.selected_index == 2 and panel.selection._generation == pending_generation and panel.selection.requested.get("index", -1) == 2, "undo leaves an in-flight material choice running")
+	await settle(panel)
+	check(panel.chosen.name == "Pending material" and panel.grid.selected_index == 2, "pending choice finishes normally after undo")
+	dock._select_paint_layer(target.target_id, first_id)
+	check(panel._editing_layer and panel.chosen.source.get_fingerprint() == first.get_fingerprint(), "explicit layer selection still opens that layer's material")
+	panel.scale_x.value = 2
+	panel._apply_placement()
+	panel._choose(1)
+	dock._undo()
+	check(dock._layer_session.get_active_target().find_node(first_id).material_payload.uv_scale.x == 1 and panel.chosen.source == second and panel.scale_x.value == 1, "undo restores historical placement without replacing a different material's quick settings")
+	dock._redo()
+	check(dock._layer_session.get_active_target().find_node(first_id).material_payload.uv_scale.x == 2 and panel.chosen.source == second and panel.scale_x.value == 1, "redo restores placement while keeping the browsed material's own values")
+	dock._select_paint_layer(target.target_id, first_id)
+	dock._undo()
+	check(panel._editing_layer and panel.chosen.source.get_fingerprint() == first.get_fingerprint() and panel.scale_x.value == 1, "undo refreshes restored values when editing the same layer")
+	var group_id: String = dock._layer_session.add_object_group("Another object")
+	var another = dock._layer_session.create_target(group_id, Vector2i(8, 8))
+	var mask := solid(Vector2i(8, 8), Color.WHITE, Image.FORMAT_R8)
+	var other_id: String = another.add_material_layer(Payload.create(second, mask))
+	check(other_id == first_id, "cross-target fixture uses equal layer IDs in different targets")
+	var before: Dictionary = dock._layer_session.capture_state()
+	dock._select_paint_layer(another.target_id, other_id)
+	dock._push_layer_session_state_undo(before)
+	dock._undo()
+	check(panel.chosen.source == second and not panel._editing_layer and dock._layer_session.active_target_id != another.target_id, "history distinguishes equal layer IDs across targets and preserves the current material")
+	dock._redo()
+	check(panel.chosen.source == second and not panel._editing_layer, "returning to the other target does not silently rebind material quick edits")
 	dock.queue_free()
 	await process_frame

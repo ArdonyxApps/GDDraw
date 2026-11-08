@@ -19,9 +19,9 @@ class ResponsiveDock extends MixedDock:
 		var started := Time.get_ticks_usec()
 		super._suspend_material_3d_stroke()
 		timed("coverage_commit", started)
-	func _sync_canvas_to_active_layer(preserve := false, fast := false) -> bool:
+	func _sync_canvas_to_active_layer(preserve := false, fast := false, material_context: Dictionary = {}) -> bool:
 		var started := Time.get_ticks_usec()
-		var result := super._sync_canvas_to_active_layer(preserve, fast)
+		var result := super._sync_canvas_to_active_layer(preserve, fast, material_context)
 		timed("canvas_sync", started)
 		return result
 	func _refresh_material_3d_previews() -> void:

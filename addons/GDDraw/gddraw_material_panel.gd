@@ -805,6 +805,17 @@ func _apply_placement() -> void:
 	_draft_changed()
 	_update_preview()
 
+func refresh_history_layer(node, editable: bool, same_layer: bool) -> void:
+	if same_layer and node != null and node.is_material_layer():
+		select_layer(node, editable)
+		return
+	# A history selection change must not cancel a library load, replace the
+	# current brush, or discard its draft settings and preview navigation.
+	_editing_layer = false
+	_editable = node != null and node.is_material_layer() and editable
+	_update_labels()
+	_draft_changed()
+
 func select_layer(node, editable: bool, restore_source := true) -> void:
 	var is_material: bool = node != null and node.is_material_layer()
 	_editable = is_material and editable

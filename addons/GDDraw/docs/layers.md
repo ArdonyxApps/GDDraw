@@ -67,6 +67,8 @@ The percentage field above the tree changes opacity for the selected layer or la
 
 Use the lock control beside opacity to lock the selected paint layer or group. A locked row shows a lock icon beside visibility. Hovering the otherwise empty lock position reveals the lock action without cluttering every row.
 
+The row and toolbar lock controls stay synchronized. Lock and visibility columns stay accessible when layer names are long; names do not push these controls off-screen.
+
 Locking a layer prevents modifications from both the 2D canvas and associated 3D drawing interactions. A locked group protects its descendants.
 
 ## Filtering
@@ -82,6 +84,8 @@ The bottom toolbar provides:
 - **Delete** to remove the selected deletable layer or group.
 
 The protected Base layer cannot be deleted. Creation and deletion participate in undo and redo.
+
+The bottom toolbar keeps its controls, including Delete, contained within the panel as it resizes.
 
 ## Reordering and nesting
 

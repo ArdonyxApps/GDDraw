@@ -11,6 +11,9 @@ const MaterialExport := preload("res://addons/GDDraw/gddraw_material_export.gd")
 const GradientPanel := preload("res://addons/GDDraw/gddraw_gradient_panel.gd")
 const ToolLimits := preload("res://addons/GDDraw/gddraw_tool_limits.gd")
 const ModelDrop := preload("res://addons/GDDraw/gddraw_model_drop.gd")
+const PrimitiveCreator := preload("res://addons/GDDraw/editor_integration/gddraw_primitive_creator.gd")
+const PrimitiveDialog := preload("res://addons/GDDraw/gddraw_primitive_dialog.gd")
+const PointerInput := preload("res://addons/GDDraw/gddraw_pointer_input.gd")
 var _tool_limits := ToolLimits.new()
 var _tool_limit_fields := {}
 
@@ -818,6 +821,7 @@ var _paint_3d_freelooking := false
 var _paint_3d_freelook_speed_multiplier := 1.0
 var _paint_3d_previous_mouse_mode := Input.MOUSE_MODE_VISIBLE
 var _paint_3d_surface_cursor_hidden := false
+var _pointer_input_suspended := false
 var _paint_3d_surface_cursor_previous_mouse_mode := Input.MOUSE_MODE_VISIBLE
 var _paint_3d_drawing := false
 var _paint_3d_last_stroke_hit: Dictionary = {}
@@ -1098,6 +1102,12 @@ var _palette_extensions_dialog: ConfirmationDialog
 var _palette_location_dialog: FileDialog
 var _font_location_dialog: FileDialog
 var _create_textured_csg_overlay: PanelContainer
+var _primitive_dialog: PrimitiveDialog
+var _primitive_scene_dialog: FileDialog
+var _primitive_scene_options: Dictionary = {}
+var _primitive_creator := PrimitiveCreator.new()
+var _primitive_creation_pending := false
+var _primitive_frame_source: WeakRef
 var _create_textured_csg_shape: OptionButton
 var _create_textured_csg_assign_image: CheckBox
 var _create_textured_csg_select_node: CheckBox
@@ -1326,20 +1336,21 @@ func _notification(what: int) -> void:
 		_resize_3d_paint_viewport()
 		if _canvas_mode == CANVAS_MODE_SPLIT:
 			call_deferred("_apply_split_ratio")
-	elif what == NOTIFICATION_APPLICATION_FOCUS_OUT:
+	elif what in [NOTIFICATION_APPLICATION_FOCUS_OUT, NOTIFICATION_WM_WINDOW_FOCUS_OUT]:
 		# Mouse-up already accepted this stroke. Background surface preparation
 		# may still be replaying it; switching windows must not undo that work.
-		if not _material_crossing_released: _resolve_3d_brush_gesture(true)
+		_release_pointer_input()
 	elif what == NOTIFICATION_EXIT_TREE:
 		_set_3d_surface_cursor_hidden(false)
 		_cancel_3d_rotation_gizmo_drag(false)
 		_stop_3d_freelook()
 	elif what == NOTIFICATION_VISIBILITY_CHANGED and not is_visible_in_tree():
-		if not _material_crossing_released: _resolve_3d_brush_gesture(true)
-		_hide_3d_brush_preview()
+		_release_pointer_input()
 
 
 func _process(delta: float) -> void:
+	if not _pointer_input_suspended and PointerInput.is_blocked(self):
+		_release_pointer_input()
 	_material_feedback_elapsed += delta
 	if _material_feedback_elapsed >= 0.15:
 		_material_feedback_elapsed = 0.0
@@ -1378,6 +1389,9 @@ func _process(delta: float) -> void:
 	_apply_material_crossing_previews()
 	if not _paint_3d_freelooking:
 		return
+	if not Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT):
+		_stop_3d_freelook()
+		return
 	var forward_axis := float(Input.is_physical_key_pressed(KEY_W)) - float(Input.is_physical_key_pressed(KEY_S))
 	var right_axis := float(Input.is_physical_key_pressed(KEY_D)) - float(Input.is_physical_key_pressed(KEY_A))
 	var vertical_axis := float(Input.is_physical_key_pressed(KEY_E)) - float(Input.is_physical_key_pressed(KEY_Q))
@@ -1391,6 +1405,8 @@ func _draw() -> void:
 
 func _input(event: InputEvent) -> void:
 	if _material_panel and _material_panel.owns_input_focus(): return
+	if _primitive_dialog and _primitive_dialog.visible: return
+	if _primitive_scene_dialog and _primitive_scene_dialog.visible: return
 	if _palette_panel and _palette_panel.owns_input_focus():
 		return
 	if _panel_host and _panel_host.owns_chrome_focus():
@@ -1764,7 +1780,8 @@ func _select_paint_layer(
 
 func _sync_canvas_to_active_layer(
 	preserve_same_target_display := false,
-	fast_3d_target_switch := false
+	fast_3d_target_switch := false,
+	material_history_context: Dictionary = {}
 ) -> bool:
 	if not _layer_session or not _canvas:
 		return false
@@ -1825,8 +1842,13 @@ func _sync_canvas_to_active_layer(
 		_canvas.clear_eraser_restore_image()
 	var selected_layer = target.get_selected_layer()
 	if _material_panel:
-		_material_panel.select_layer(selected_layer, not target.is_node_effectively_locked(target.selected_layer_id), not _auto_layer_syncing)
-		if selected_layer and selected_layer.is_material_layer() and not _auto_layer_syncing: _set_material_mode(true, false)
+		var editable: bool = not target.is_node_effectively_locked(target.selected_layer_id)
+		if not material_history_context.is_empty():
+			var same_layer: bool = material_history_context.target_id == target.target_id and material_history_context.node_id == target.selected_layer_id
+			_material_panel.refresh_history_layer(selected_layer, editable, same_layer)
+		else:
+			_material_panel.select_layer(selected_layer, editable, not _auto_layer_syncing)
+			if selected_layer and selected_layer.is_material_layer() and not _auto_layer_syncing: _set_material_mode(true, false)
 	_canvas.text_editing_enabled = selected_layer != null and selected_layer.is_editable_layer() and not target.is_node_effectively_locked(target.selected_layer_id)
 	_canvas.gradient_editing_enabled = selected_layer != null and selected_layer.is_editable_layer() and not target.is_node_effectively_locked(target.selected_layer_id)
 	_canvas.editing_enabled = not target.is_node_effectively_locked(target.selected_layer_id) and not (selected_layer and selected_layer.is_editable_layer())
@@ -1935,6 +1957,23 @@ func _build_ui() -> void:
 	_build_save_location_dialog()
 	_build_font_location_dialog()
 	_build_create_textured_csg_dialog()
+	_primitive_dialog = PrimitiveDialog.new()
+	_primitive_dialog.creation_requested.connect(_create_painting_primitive)
+	add_child(_primitive_dialog)
+	_primitive_scene_dialog = FileDialog.new()
+	_primitive_scene_dialog.title = "Create New Painting Scene"
+	_primitive_scene_dialog.access = FileDialog.ACCESS_RESOURCES
+	_primitive_scene_dialog.file_mode = FileDialog.FILE_MODE_SAVE_FILE
+	_primitive_scene_dialog.filters = PackedStringArray(["*.tscn ; Godot Scene"])
+	_primitive_scene_dialog.file_selected.connect(func(path: String):
+		var options := _primitive_scene_options.duplicate()
+		_primitive_scene_options.clear()
+		options["scene_path"] = path
+		_create_painting_primitive(options))
+	_primitive_scene_dialog.canceled.connect(func():
+		_primitive_scene_options.clear()
+		_primitive_dialog.popup_centered())
+	add_child(_primitive_scene_dialog)
 	_build_3d_session_picker()
 	_build_create_3d_texture_dialog()
 	_build_save_3d_texture_dialog()
@@ -7752,6 +7791,17 @@ func _build_3d_empty_state() -> void:
 	use_selected.tooltip_text = "Open the session picker for a selected 3D hierarchy root or individual editable surface; unsaved 2D changes remain protected"
 	use_selected.pressed.connect(_load_selected_3d_mesh_texture)
 	content.add_child(use_selected)
+	var create_row := HBoxContainer.new()
+	create_row.add_theme_constant_override("separation", 8)
+	content.add_child(create_row)
+	for kind in [PrimitiveCreator.Kind.CSG, PrimitiveCreator.Kind.MESH]:
+		var create_button := Button.new()
+		create_button.name = "Create CSG" if kind == PrimitiveCreator.Kind.CSG else "Create Mesh"
+		create_button.text = str(create_button.name) + "…"
+		create_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		create_button.tooltip_text = "Create a primitive with a new paint texture in the current scene or a new scene."
+		create_button.pressed.connect(_show_create_primitive.bind(kind))
+		create_row.add_child(create_button)
 
 
 func _make_icon_button(icon_name: String, tooltip: String, toggle := false, selected_icon_name := "") -> Button:
@@ -7848,6 +7898,9 @@ func _setup_icon_import_recovery() -> void:
 func _connect_icon_import_signals() -> void:
 	if not is_instance_valid(_icon_resource_filesystem):
 		return
+	var resources_reimporting := Callable(self, "_on_pointer_resources_reimporting")
+	if _icon_resource_filesystem.has_signal("resources_reimporting") and not _icon_resource_filesystem.is_connected("resources_reimporting", resources_reimporting):
+		_icon_resource_filesystem.connect("resources_reimporting", resources_reimporting)
 	var filesystem_changed := Callable(self, "_on_icon_filesystem_changed")
 	if _icon_resource_filesystem.has_signal("filesystem_changed") and not _icon_resource_filesystem.is_connected("filesystem_changed", filesystem_changed):
 		_icon_resource_filesystem.connect("filesystem_changed", filesystem_changed)
@@ -7863,6 +7916,7 @@ func _disconnect_icon_import_signals() -> void:
 	if not is_instance_valid(_icon_resource_filesystem):
 		return
 	for connection in [
+		["resources_reimporting", Callable(self, "_on_pointer_resources_reimporting")],
 		["filesystem_changed", Callable(self, "_on_icon_filesystem_changed")],
 		["resources_reimported", Callable(self, "_on_icon_resources_reimported")],
 		["resources_reload", Callable(self, "_on_icon_resources_reloaded")],
@@ -15055,11 +15109,23 @@ func _resize_canvas() -> void:
 	_set_status("Canvas resized to %sx%s." % [new_size.x, new_size.y])
 
 
+func _capture_material_history_context() -> Dictionary:
+	# History restores artwork selection, not the material being browsed. Only
+	# refresh quick settings when they were editing this exact layer and target.
+	var context := {"target_id": "", "node_id": ""}
+	var target = _layer_session.get_active_target() if _layer_session else null
+	if _material_panel and _material_panel._editing_layer and target:
+		context.target_id = target.target_id
+		context.node_id = target.selected_layer_id
+	return context
+
+
 func _undo() -> void:
 	_resolve_3d_brush_gesture(false)
 	_prepare_layer_operation()
 	if not _history.can_undo():
 		return
+	var material_context := _capture_material_history_context()
 	var entry: Variant = _history.pop_undo()
 	if _history.has_method("is_state_entry") and _history.is_state_entry(entry):
 		var current_state: Dictionary = _layer_session.capture_state() if _layer_session else {}
@@ -15071,7 +15137,7 @@ func _undo() -> void:
 			return
 		if not current_state.is_empty():
 			_history.push_redo_state_owned(current_state)
-		_sync_canvas_to_active_layer()
+		_sync_canvas_to_active_layer(false, false, material_context)
 	else:
 		_history.push_redo(_canvas.get_image_copy())
 		if entry is Image:
@@ -15087,6 +15153,7 @@ func _redo() -> void:
 	_resolve_3d_brush_gesture(false)
 	if not _history.can_redo():
 		return
+	var material_context := _capture_material_history_context()
 	var entry: Variant = _history.pop_redo()
 	if _history.has_method("is_state_entry") and _history.is_state_entry(entry):
 		var current_state: Dictionary = _layer_session.capture_state() if _layer_session else {}
@@ -15098,7 +15165,7 @@ func _redo() -> void:
 			return
 		if not current_state.is_empty():
 			_history.push_undo_state_owned(current_state)
-		_sync_canvas_to_active_layer()
+		_sync_canvas_to_active_layer(false, false, material_context)
 	else:
 		_history.push_undo(_canvas.get_image_copy())
 		if entry is Image:
@@ -16819,6 +16886,9 @@ func _finish_3d_layer_import(coordinator, discovery: Dictionary, result: Diction
 	_clear_3d_session_picker()
 	_update_canvas_resize_control_availability()
 	_sync_3d_paint_view()
+	if _primitive_frame_source and _primitive_frame_source.get_ref() == _texture_3d_session.source_node:
+		_frame_created_primitive()
+		_primitive_frame_source = null
 	_initialize_default_3d_scene_sync_state()
 	_update_3d_context_control_visibility()
 	_update_3d_session_status()
@@ -17613,6 +17683,7 @@ func _try_start_resource_filesystem_scan() -> bool:
 	# requests are covered, but requests made during scan remain pending.
 	_resource_filesystem_scan_pending = false
 	_resource_filesystem_scan_running = true
+	_release_pointer_input()
 	filesystem.call("scan")
 	_resource_filesystem_scan_running = false
 	_resource_filesystem_scan_resume_frame = Engine.get_process_frames() + RESOURCE_FILESYSTEM_SCAN_DELAY_FRAMES
@@ -19990,6 +20061,11 @@ func _make_3d_stage_grid_mesh(stage_size: float) -> ImmediateMesh:
 
 
 func _on_3d_paint_view_gui_input(event: InputEvent) -> void:
+	if PointerInput.is_blocked(_paint_3d_view):
+		_release_pointer_input()
+		return
+	if event is InputEventMouseMotion or event is InputEventMouseButton:
+		_pointer_input_suspended = false
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE:
 		if _resolve_3d_brush_gesture(true):
 			_paint_3d_view.accept_event()
@@ -19999,6 +20075,9 @@ func _on_3d_paint_view_gui_input(event: InputEvent) -> void:
 			return
 		if _paint_3d_gizmo_dragging:
 			_cancel_3d_rotation_gizmo_drag(true)
+			_paint_3d_view.accept_event()
+		if _paint_3d_freelooking:
+			_stop_3d_freelook()
 			_paint_3d_view.accept_event()
 		return
 	if event is InputEventMouseButton:
@@ -20826,6 +20905,7 @@ func _update_3d_paint_cursor(has_surface_hit: bool) -> void:
 
 func _set_3d_surface_cursor_hidden(hidden: bool) -> void:
 	if hidden:
+		if _pointer_input_suspended or PointerInput.is_blocked(_paint_3d_view): return
 		if _paint_3d_surface_cursor_hidden:
 			return
 		var current_mode := Input.mouse_mode
@@ -20842,7 +20922,7 @@ func _set_3d_surface_cursor_hidden(hidden: bool) -> void:
 	if not _paint_3d_surface_cursor_hidden:
 		return
 	_paint_3d_surface_cursor_hidden = false
-	if Input.mouse_mode in [Input.MOUSE_MODE_HIDDEN, Input.MOUSE_MODE_CONFINED_HIDDEN]:
+	if Input.mouse_mode == PointerInput.hidden_mode(_paint_3d_surface_cursor_previous_mouse_mode):
 		Input.mouse_mode = _paint_3d_surface_cursor_previous_mouse_mode
 
 
@@ -20974,11 +21054,30 @@ func _pan_3d_paint_camera(delta: Vector2) -> void:
 	_update_3d_paint_camera()
 
 
+func _on_pointer_resources_reimporting(_paths: PackedStringArray) -> void:
+	_release_pointer_input()
+
+func _release_pointer_input() -> void:
+	_pointer_input_suspended = true
+	_paint_3d_pending_motion = false
+	_paint_3d_orbiting = false
+	_paint_3d_panning = false
+	_stop_3d_freelook()
+	_set_3d_surface_cursor_hidden(false)
+	_cancel_3d_rotation_gizmo_drag(true)
+	if not _material_crossing_released: _resolve_3d_brush_gesture(true)
+	_paint_3d_drawing = false
+	_hide_3d_brush_preview()
+	if _canvas: _canvas.release_pointer_input()
+
 func _start_3d_freelook() -> void:
 	if _paint_3d_freelooking:
 		return
+	if _pointer_input_suspended or PointerInput.is_blocked(_paint_3d_view): return
 	_release_3d_editor_camera_basis_override()
 	_set_3d_surface_cursor_hidden(false)
+	if _canvas: _canvas._set_canvas_mouse_hidden(false)
+	if Input.mouse_mode not in [Input.MOUSE_MODE_VISIBLE, Input.MOUSE_MODE_CONFINED]: return
 	_paint_3d_freelooking = true
 	_paint_3d_previous_mouse_mode = Input.mouse_mode
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
@@ -20989,7 +21088,8 @@ func _stop_3d_freelook() -> void:
 	if not _paint_3d_freelooking:
 		return
 	_paint_3d_freelooking = false
-	Input.mouse_mode = _paint_3d_previous_mouse_mode
+	if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+		Input.mouse_mode = PointerInput.visible_mode(_paint_3d_previous_mouse_mode)
 
 
 func _apply_3d_look_delta(delta: Vector2) -> void:
@@ -21555,6 +21655,115 @@ func _show_create_textured_csg_dialog() -> void:
 	if _create_textured_csg_shape:
 		_create_textured_csg_shape.grab_focus()
 
+func _get_primitive_scene_context() -> Dictionary:
+	if not _plugin: return {}
+	var editor := _plugin.get_editor_interface()
+	return {"root": editor.get_edited_scene_root(), "undo": _plugin.get_undo_redo(), "selection": editor.get_selection()}
+
+func _show_create_primitive(kind: int) -> void:
+	if _primitive_creation_pending or not _primitive_dialog: return
+	if _primitive_scene_dialog.visible: return
+	var context := _get_primitive_scene_context()
+	_primitive_dialog.open(kind, context.get("root"), _get_default_save_dir())
+
+func _open_created_primitive_scene(path: String) -> Dictionary:
+	if not _plugin: return {"success": false, "message": "The new scene was saved, but the editor is unavailable."}
+	_plugin.get_editor_interface().open_scene_from_path(path)
+	await get_tree().process_frame
+	var context := _get_primitive_scene_context()
+	var scene: Node = context.get("root")
+	if not is_instance_valid(scene) or scene.scene_file_path != path:
+		return {"success": false, "message": "The new scene was saved at %s. Open it from the FileSystem to continue." % path}
+	return {"success": true, "root": scene}
+
+func _primitive_creation_failed(message: String) -> void:
+	_primitive_creation_pending = false
+	_primitive_dialog.message.text = message
+	_primitive_dialog.popup_centered()
+	_set_status(message)
+
+func _create_painting_primitive(options: Dictionary) -> void:
+	if _primitive_creation_pending: return
+	var context := _get_primitive_scene_context()
+	var scene: Node = context.get("root")
+	var new_scene := int(options.get("destination", PrimitiveCreator.Destination.CURRENT_SCENE)) == PrimitiveCreator.Destination.NEW_SCENE
+	if not new_scene and scene != _primitive_dialog._scene:
+		_primitive_dialog.message.text = "The edited scene changed. Reopen creation for the current scene."
+		return
+	if new_scene and not options.has("scene_path"):
+		_primitive_scene_options = options.duplicate()
+		_primitive_dialog.hide()
+		_primitive_scene_dialog.current_dir = "res://"
+		var stem := "gddraw_%s_%s" % ["csg" if int(options.kind) == PrimitiveCreator.Kind.CSG else "mesh", str(PrimitiveCreator.LABELS[int(options.shape)]).to_lower()]
+		var filename := stem + ".tscn"
+		var suffix := 2
+		while FileAccess.file_exists("res://" + filename):
+			filename = "%s_%d.tscn" % [stem, suffix]
+			suffix += 1
+		_primitive_scene_dialog.current_file = filename
+		_primitive_scene_dialog.popup_centered_ratio(0.65)
+		return
+	_primitive_creation_pending = true
+	_primitive_dialog.hide()
+	_primitive_scene_dialog.hide()
+	_set_status("Creating painting object…")
+	# Release the exclusive creation popup before texture import or document prompts.
+	await get_tree().process_frame
+	if not new_scene and (not is_instance_valid(scene) or scene != _get_primitive_scene_context().get("root")):
+		_primitive_creation_pending = false
+		_set_status("The edited scene changed; no object was created.")
+		return
+	var result: Dictionary
+	var node: Node3D
+	if new_scene:
+		result = _primitive_creator.create_scene_file(_plugin, str(options.scene_path), _get_default_save_dir(), options)
+		if result.success:
+			_request_resource_filesystem_scan()
+			var opened := await _open_created_primitive_scene(result.scene_path)
+			if not opened.success:
+				_primitive_creation_pending = false
+				_set_status(opened.message)
+				return
+			scene = opened.root
+			node = scene.get_node_or_null(result.node_path) as Node3D
+	else:
+		result = _primitive_creator.create_primitive_for_context(_plugin, scene, context.get("undo"), context.get("selection"), _get_default_save_dir(), options)
+		if result.success: node = result.node
+	if not result.success:
+		_primitive_creation_failed(result.message)
+		return
+	_request_resource_filesystem_scan()
+	# CSG generates its mesh on the following frames; keep it procedural.
+	for frame in 2: await get_tree().process_frame
+	_primitive_creation_pending = false
+	if not is_instance_valid(node) or not node.is_inside_tree() or scene != _get_primitive_scene_context().get("root"): return
+	if new_scene:
+		var selection: Object = _get_primitive_scene_context().get("selection")
+		if selection:
+			selection.clear()
+			selection.add_node(node)
+	var discovery_helper := preload("res://addons/GDDraw/gddraw_3d_layer_discovery.gd").new()
+	var discovery := discovery_helper.discover([node], discovery_helper.Scope.SELECTED_SURFACE)
+	if discovery.status != "ok":
+		_set_status("Created %s. %s" % [node.name, discovery.message])
+		return
+	_primitive_frame_source = weakref(node)
+	if _request_2d_to_3d_layer_transition(discovery): return
+	_begin_3d_layer_session(discovery)
+
+func _frame_created_primitive() -> void:
+	_frame_active_3d_mesh()
+	if not _paint_3d_camera: return
+	var bounds := _get_3d_visible_meshes_aabb()
+	var dimensions := _paint_3d_camera.get_viewport().get_visible_rect().size
+	var aspect := maxf(dimensions.x, 1.0) / maxf(dimensions.y, 1.0)
+	var half_angle := deg_to_rad(_paint_3d_camera.fov * 0.5)
+	var other_angle := atan(tan(half_angle) * aspect) if _paint_3d_camera.keep_aspect == Camera3D.KEEP_HEIGHT else atan(tan(half_angle) / aspect)
+	# Fit a bounding sphere to both viewport axes, including depth and padding.
+	# The ordinary largest-axis estimate can crop box-like shapes at our 42° FOV.
+	var radius := bounds.size.length() * 0.5
+	_paint_3d_distance = maxf(_paint_3d_distance, radius / sin(minf(half_angle, other_angle)) * 1.1)
+	_update_3d_paint_camera()
 
 func _close_create_textured_csg_overlay() -> void:
 	if _create_textured_csg_overlay:

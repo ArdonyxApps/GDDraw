@@ -220,11 +220,16 @@ func material_gesture(shared: bool) -> void:
 	dock._set_material_channel(&"metallic")
 	dock._sync_3d_paint_texture()
 	check(dock._paint_3d_material.albedo_texture.get_image().get_pixel(12, 12) == Color.BLACK, "channel selection cannot turn model albedo into scalar preview")
+	dock._material_panel._choose(0)
+	var browsed_source = dock._material_panel.chosen.source
 	dock._undo()
 	check(not dock._layer_session.get_target(a.target_id).binding.get("material_surface", false), "undo removes first-stroke conversion")
 	check(dock._paint_3d_material.metallic_texture == null, "undo clears scalar preview maps")
+	check(dock._material_panel.chosen.source == browsed_source and dock._material_panel.grid.selected_index == 0, "3D cross-object undo preserves the separately chosen material")
 	dock._redo()
 	check(channel(dock, b.target_id, &"metallic", uv_b).r > 0.99, "redo restores every target channel")
+	check(dock._material_panel.chosen.source == browsed_source and dock._material_panel.grid.selected_index == 0, "3D cross-object redo preserves the separately chosen material")
+	dock._material_panel._choose(1)
 	dock._canvas.active_tool = Canvas.ToolMode.ERASER
 	check(dock._on_3d_paint_uv_started(hit(dock, a, uv_a)), "material eraser starts")
 	dock._on_3d_paint_uv_dragged(hit(dock, b, uv_b))

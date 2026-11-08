@@ -83,6 +83,8 @@ Quick settings place **Material Name** above the preview, then tint and placemen
 
 ## Model tools and status
 
+Before starting a 3D session, the empty-state card provides **Use Selected 3D Object**, followed by **Create CSG…** and **Create Mesh…**. Creation opens a shared shape/resolution/detail dialog, adds a paint-ready object to the edited 3D scene, and opens it in the viewport. See [Painting in 3D](3d-painting.md).
+
 The pencil/ruler button in the 3D view opens **Model tools and status** for the current GDDraw object. It contains preparation/subdivision actions, the current surface's displacement action, and explanatory notes. Its colored dot highlights warnings or failures; unavailable actions remain visible with an explanation.
 
 Click the Materials panel's status dot or message to open the same menu. The target is the current object in GDDraw, so changing Godot's Scene selection does not redirect preparation. Save scene changes after preparing geometry or assigning an exported material.

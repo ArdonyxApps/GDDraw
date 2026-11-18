@@ -131,6 +131,17 @@ func run() -> void:
 	await wait_task(panel.editor.task)
 	for frame in 4: await process_frame
 	check(panel.editor.textures.has(&"albedo") and panel.editor.size.y <= 650, "accepted blend image appears in compact material editor")
+	for channel in [&"albedo", &"normal"]:
+		panel.editor.texture_labels[channel].pressed.emit()
+		check(Importer.Paths.path_key(panel.editor.picker.current_dir) == Importer.Paths.path_key(packed_path.get_base_dir()), "packed blend channel picker starts beside the blend for " + str(channel))
+		panel.editor.picker.hide()
+	panel.editor.reassign_button.pressed.emit()
+	await wait_task(panel.editor.task)
+	check(panel.editor.import_review.visible and panel.editor.import_channels[&"albedo"].get_selected_metadata().blend_image == "Stone_BaseColor.png", "source button rereads packed blend maps and restores the assignment")
+	panel.editor.import_channels[&"emission"].select(1)
+	panel.editor._accept_import_set()
+	await wait_task(panel.editor.task)
+	check(panel.editor.textures.has(&"emission") and panel.editor.emission_color.color == Color.WHITE, "packed texture can be reassigned to a new emission channel")
 	check(FileAccess.get_file_as_bytes(packed_path) == concatenated, "source blend unchanged after import")
 	panel.editor.hide()
 	panel.queue_free()
@@ -149,12 +160,12 @@ func run() -> void:
 					if folder == "prismcrest-dragon-scales":
 						check(result.sets.size() == 1 and result.sets[0].name == "Prismcrest Scale Hide", "real Prismcrest precision suffix stays with its other maps")
 						for channel in Importer.Library.Source.CHANNELS:
-							check(result.sets[0].maps[channel].size() == 1, "real Prismcrest auto-assigns " + str(channel))
+							check(result.sets[0].maps[channel].size() == (0 if channel == &"emission" else 1), "real Prismcrest auto-assigns available " + str(channel))
 					if folder == "dragon-emission-scales":
 						check(result.sets.size() == 1 and result.sets[0].name == "Dragon Scales 001", "real Dragon copy suffix stays with the other maps")
 						for channel in [&"heightmap", &"normal", &"roughness"]:
 							check(result.sets[0].maps[channel].size() == 1, "real Dragon auto-assigns " + str(channel))
-						check(result.sets[0].ignored.size() == 1 and result.sets[0].maps.albedo.is_empty() and result.sets[0].maps.metallic.is_empty() and result.sets[0].maps.ao.is_empty(), "real Dragon reports unsupported emission and does not invent missing maps")
+						check(result.sets[0].maps.emission.size() == 1 and result.sets[0].ignored.is_empty() and result.sets[0].maps.albedo.is_empty() and result.sets[0].maps.metallic.is_empty() and result.sets[0].maps.ao.is_empty(), "real Dragon imports emission without inventing missing maps")
 					for candidate in result.sets[0].candidates:
 						check(Importer.load_image(candidate, {}).ok, "real packed image decodes: " + candidate.label)
 				check(FileAccess.get_sha256(source) == before, "real source unchanged")

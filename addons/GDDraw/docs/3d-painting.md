@@ -1,6 +1,6 @@
 # Painting in 3D
 
-GDDraw paints UV-mapped Color artwork and complete materials through an isolated preview of compatible Scene geometry. Color mode edits Albedo; Material mode blends Albedo, Roughness, Metallic, Normal, AO, and Height together. The source model stays in the Godot scene; editable artwork is saved in `.gddraw` projects and exported textures/materials can be used outside GDDraw.
+GDDraw paints UV-mapped Color artwork and complete materials through an isolated preview of compatible Scene geometry. Color mode edits Albedo; Material mode blends Albedo, Roughness, Metallic, Normal, AO, Height, and Emission together. The source model stays in the Godot scene; editable artwork is saved in `.gddraw` projects and exported textures/materials can be used outside GDDraw.
 
 > **Screenshot placeholder:** Show Split View while painting a multi-object character. Include the brush preview on the model, the corresponding 2D texture location, and the Scene-like object hierarchy in Layers.
 
@@ -12,9 +12,23 @@ The import window mirrors the Scene hierarchy and provides checkboxes for compat
 
 Missing supported materials or albedo textures are created only after confirmation.
 
-You can also drag a model from Godot's FileSystem into the 3D view. GDDraw adds an instance to the current edited scene through editor undo, then opens the surface/hierarchy picker. External file drops support FBX, GLB, and glTF; other formats should first be imported into Godot. Save the scene to keep the new object.
+You can also drag a model from Godot's FileSystem into the 3D view. GDDraw adds an instance to the current edited scene through editor undo, then opens the surface/hierarchy picker. External file drops support FBX, GLB, glTF, and supported static `.blend` files. Other formats should first be imported into Godot. Save the scene to keep the new object.
 
 Empty `MeshInstance3D` material slots use the same confirmed material/texture creation flow as supported CSG. The new material belongs to the instance's surface assignment, leaving shared Mesh resources and other objects intact.
+
+## Import a static Blender model without Blender
+
+Open a destination scene, then drop a `.blend` file into GDDraw's 3D view. You can also drop a folder containing exactly one supported model file. If it contains several models, drop the specific file instead.
+
+GDDraw reuses its packed-texture reader to recover saved mesh geometry, per-corner UVs, object transforms/parenting, material slots, and a limited set of Principled materials. Packed PNG, JPEG, and WebP textures are embedded in the generated scene resources. Supported material inputs include base color, roughness, metallic, tangent normal maps, emission color/image inputs with constant strength, and constant-factor Color Mix/Multiply adjustments with one image. The source download is read only and Blender is not launched. Files already imported by Godot use their existing imported scene instead.
+
+Reading and mesh preparation run in the background with progress and cancellation. The surface picker shows conversion notes before you start painting. Adding the model is one scene undo action; save the Godot scene to retain the generated geometry and textures. Canceling the import or changing scenes while it runs adds nothing.
+
+If a model cannot be imported, **Model Import Failed** opens with the filename and reason. Unsupported Blender features identify the affected object and, when available, the modifier name, with guidance for exporting a compatible model. Failed imports leave the destination scene unchanged; canceling does not show an error popup.
+
+This reads saved static data rather than evaluating Blender. Rigs, animation, constraints, modifiers, shape keys, collection instances, and linked libraries require an evaluated GLB/glTF export. External images are not followed automatically. Unsupported shader nodes/effects use available material defaults with notes; procedural textures, displacement, arbitrary mapping nodes, and transparency are not reproduced. Supported Principled emission is retained; unsupported emission graphs or linked strength inputs are reported in conversion notes. Normals are regenerated from face smoothing, including on meshes with custom split normals. Collection visibility and Blender scene settings are not evaluated. Review the result before painting or saving it.
+
+Imports are bounded to 256 objects, 256 unique materials, 1 million vertices and 1.5 million triangulated face corners in total, 64 material slots per object, and 64 megapixels of decoded packed textures. See [Known Limitations](known-limitations.md).
 
 ## Create a painting primitive
 
@@ -85,13 +99,13 @@ Color Brush strokes on a selected editable Text or Gradient layer create a paint
 4. Select a Material layer to adjust its placement, supported tint, or parallax in quick settings. **Apply** changes that layer; **Cancel** restores its settings. Selecting another library tile prepares a material for future strokes.
 5. Use **Replace Selected Layer Material** when the source should change while its mask remains. Finish with **Export & Assign**, then save the scene and editable layered project.
 
-The 2D canvas shows Albedo, while the model preview combines all six channels. The Materials **Preview** dropdown inspects the selected source; the save review inspects baked output channels. Neither enables painting a single channel. See [Materials](materials.md) for import, authoring, and surface settings.
+The 2D canvas shows Albedo, while the model preview combines all seven channels. The Materials **Preview** dropdown inspects the selected source; the save review inspects baked output channels. Neither enables painting a single channel. See [Materials](materials.md) for import, authoring, and surface settings.
 
 ## Displacement and model preparation
 
 The model preview follows authored displacement. The **Model tools and status** button, or the Materials status dot/message, explains the current object's readiness and provides **Prepare edges…** and **Subdivide…** where supported. Preparation targets the active object inside GDDraw, independently of Godot's Scene selection. It creates an undoable mesh copy; save the scene to retain it.
 
-**Preserve edges** reduces cracks at sharp joins, open boundaries, and UV seams. It does not add geometric detail by itself. Subdivide a coarse supported static mesh for more vertices; this does not create more texture pixels, repack UVs, smooth the original silhouette, or rebuild collision. Skinned meshes and other unsupported geometry explain why static preparation is unavailable.
+**Preserve edges** reduces cracks at sharp joins, open boundaries, and UV seams. It does not add geometric detail by itself. Subdivide a coarse supported static mesh for more vertices; this does not create more texture pixels, repack UVs, smooth the original silhouette, or rebuild collision. Preparation and subdivision currently reject skinned and blend-shape meshes, even when those meshes are dense. Supported material painting, including Emission, remains available; use the surface displacement disable option while painting. Moving, rotating or scaling an otherwise static mesh does not introduce skinning.
 
 For an incompatible object, use the menu's surface displacement action or the quick settings **Displacement** checkbox and **Apply**. This retains height maps and layers while suspending height effects on that painted surface; it leaves the library material unchanged. The setting can be re-enabled after reopening. Save the painted material and `.gddraw` project to retain the surface choice.
 

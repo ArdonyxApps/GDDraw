@@ -1,6 +1,6 @@
 # Materials
 
-GDDraw 0.5.0 supports material coverage painting in **2D documents and compatible imported 3D surfaces**. Each Material layer contains albedo, roughness, metallic, normal, AO, and height values or textures, controlled by one coverage mask. The canvas keeps its normal artwork view; inspect the selected material's channels inside the Materials panel.
+GDDraw 0.5.0 supports material coverage painting in **2D documents and compatible imported 3D surfaces**. Each Material layer contains albedo, roughness, metallic, normal, AO, height, and emission values or textures, controlled by one coverage mask. The canvas keeps its normal artwork view; inspect the selected material's channels inside the Materials panel.
 
 ## Channels and coverage
 
@@ -10,12 +10,33 @@ GDDraw 0.5.0 supports material coverage painting in **2D documents and compatibl
 - **Normal** supplies small surface-lighting detail without adding geometry.
 - **AO** (ambient occlusion) darkens ambient light in crevices.
 - **Height** supplies relief data used by optional parallax or vertex displacement.
+- **Emission** supplies self-lit color or a texture, with strength retained above 1.
 
-Brush and Fill paint one mask for all six channels; Material Eraser removes that coverage. An absent texture uses its channel's constant or neutral value. Layer and group opacity blend the complete surface together. Inspecting Roughness or Height in **Preview** does not turn painting into a single-channel tool.
+Brush and Fill paint one mask for all seven channels; Material Eraser removes that coverage. An absent texture uses its channel's constant or neutral value. Layer and group opacity blend the complete surface together. Inspecting Roughness or Height in **Preview** does not turn painting into a single-channel tool.
 
 Source-map resolution and paint-target resolution are separate. Importing a 4K material does not enlarge a 128 px canvas or give a model's UV islands more pixels. Choose the target size before Material painting where resizing is supported; Scale/Offset/Repeat change placement rather than the target's pixel count.
 
 For a first session, follow **Try it** below or **Try it on a model**. Use **Exporting and applying** when the result is ready for Godot. Source import, quick settings, and displacement guidance are documented later on this page.
+
+## Emission
+
+In Create/Edit Material, assign an optional **Emission** texture, choose its color, and set strength from **0 to 64**. Without a texture, black emits nothing. With a texture, **Tint** multiplies the texture by the chosen color; **Add** adds the color to the texture. Imported Godot materials retain their authored combination. New materials start with black emission, and older projects reopen without added emission.
+
+To paint an emissive detail:
+
+1. Create or edit a material and scroll to **Emission** under **Channels**.
+2. Choose a map, or leave the file empty and choose a non-black emission color. Adding a map supplies a white tint by default so its colors remain visible.
+3. Set strength; values above **1** increase HDR brightness. With a map assigned, choose **Tint** to multiply its color or **Add** to add the selected color.
+4. Inspect the Material sphere, or select **Emission** in **Preview** when a map is assigned. Constant-only emission appears in the Material view; it does not add an image-channel dropdown entry.
+5. Create/save the material and paint in **Material** mode. Save the artwork as `.gddraw` for continued editing, or export a Godot material to use the painted emission in a scene.
+
+Filename matching recognizes `emission`, `emissive`, `emit`, and emission-color variants. Supported UV1 emission from Godot materials is retained when painting; static Blender model import converts supported Principled emission color/image inputs and constant strength. Unsupported shader nodes still produce conversion notes.
+
+Emission shares Material-layer coverage, opacity, groups, erase, and undo/redo. Painting a non-emissive material replaces emission in its coverage; erasing reveals the lower material. Color layers change Albedo only. Assigned emission maps are available in the shared **Preview** dropdown, and material spheres and the 3D viewport display their emission.
+
+Emission is stored and blended as linear floating-point color. `.gddraw` projects retain the data exactly; library and painted-material exports use an RGB **EXR** emission texture so brightness above 1 survives saving. These materials work without GDDraw, including with generated displacement. Bloom/glow and indirect lighting depend on Godot's renderer and scene environment, rather than the painted texture alone. Emission using UV2 is unsupported.
+
+An emissive surface can remain visible without direct lighting, but emission does not automatically add a light node or enable a glow halo. The 2D canvas displays Albedo; use the material/channel previews or exported scene to inspect emission. See [Troubleshooting](troubleshooting.md) if emission looks flat or is missing from a save.
 
 ## Try it
 
@@ -38,12 +59,12 @@ External FBX, GLB, and glTF files can also be dropped from the operating system;
 
 Empty mesh material slots use the same creation flow as CSG: Open offers creation of a StandardMaterial3D and albedo PNG. The material is assigned to that instance's surface override, leaving shared mesh resources and other surfaces unchanged.
 
-1. Import textured objects through the 3D hierarchy picker and switch to **3D** view. The model preview uses the imported albedo, tint, roughness, metallic, normal, AO, and height settings immediately. Choosing a brush material affects only subsequent painting.
+1. Import textured objects through the 3D hierarchy picker and switch to **3D** view. The model preview uses the imported albedo, tint, roughness, metallic, normal, AO, height, and emission settings immediately. Choosing a brush material affects only subsequent painting.
 2. Choose **Material**, select a material you created or imported, and draw directly on the model.
-3. The first changed stroke captures a locked **Imported surface** layer underneath your existing Color layers. Unpainted surface channels retain their original values. A private lit preview displays all six channels together.
+3. The first changed stroke captures a locked **Imported surface** layer underneath your existing Color layers. Unpainted surface channels retain their original values. A private lit preview displays all seven channels together.
 4. Brush/Eraser strokes can cross compatible objects and material slots; the whole gesture is one undo step. Fill uses the visible albedo region under the click.
 5. Switch to the flat texture view to paint the same target. The Materials panel's **Preview:** dropdown inspects the selected source; export review inspects baked channels.
-6. Choose **File > Save** or **Export Painted Material…** in Materials. Review the **Export & Assign** (or **Update & Assign**) rows, then save. Each row saves all six channels and assigns the material to the listed objects. Save the Godot scene afterwards.
+6. Choose **File > Save** or **Export Painted Material…** in Materials. Review the **Export & Assign** (or **Update & Assign**) rows, then save. Each row saves all seven channels and assigns the material to the listed objects. Save the Godot scene afterwards.
 
 3D Material painting supports opaque StandardMaterial3D and GDDraw displacement shader surfaces with albedo tint and usable UV1 coordinates. Enable **Texture Repeat** on the scene material to paint UVs outside 0–1, including negative UVs, scale, and offsets. With repeat disabled, transformed UVs must stay inside 0–1. When a hierarchy is imported, bindings sharing an albedo texture are grouped by their authored material settings. Different roughness, metallic, UV placement, texture references, and other surface settings automatically get separate stacks. Matching bindings continue to share one stack. Resource names do not affect sharing. Both Color and Material painting respect these boundaries.
 
@@ -64,8 +85,8 @@ Reopening checks that the original scene surface still matches its saved binding
 - A 3D Material row uses **Export & Assign**; it applies to every binding named in that row's preview label/tooltip. Shared targets export once and share one new material. Ordinary Color targets retain their PNG save actions.
 - Separated Color targets must use **Save As & Reassign** with a new destination. This updates every matching binding in that stack and protects the shared source image used by other stacks.
 - Color targets sharing one albedo texture also reassign every linked object when using **Save As & Reassign**. Their saved paths and baselines advance together; restoring an older scene assignment marks the target as needing another save.
-- Select Albedo, Roughness, Metallic, Normal, AO, or Height in the review to inspect each baked channel.
-- The first export uses a new `.tres` destination, with five PNGs and a height EXR in a `textures/` subfolder. Subsequent saves remember that destination and show **Update & Assign** (or **Update Material** for 2D). The material keeps its path and Godot resource UID. Edit the destination to a new filename when you want a separate copy.
+- Select Albedo, Roughness, Metallic, Normal, AO, Height, or Emission in the review to inspect each baked channel.
+- The first export uses a new `.tres` destination, with five PNGs plus Height and Emission EXRs in a `textures/` subfolder. Subsequent saves remember that destination and show **Update & Assign** (or **Update Material** for 2D). The material keeps its path and Godot resource UID. Edit the destination to a new filename when you want a separate copy.
 - Updates write changed textures in a revision folder before replacing the `.tres`. Earlier texture versions remain available for undo; they are not automatically deleted, so repeated updates increase disk usage. Imported source assets stay untouched.
 - Matching completed previews supply the export pixels directly. Updates reuse unchanged textures when their pixels, files, and import settings still match the saved records. An albedo-only edit can therefore write and import just one map. Old exports without channel records need one save to establish this information.
 - The saved project records the exported material's file hash. If that `.tres` was moved or edited outside GDDraw, choose a new destination. Older projects without this verification record need one fresh export before updates are available.
@@ -74,7 +95,7 @@ Reopening checks that the original scene surface still matches its saved binding
 - A missing scene, changed source material, or incomplete import prevents assignment. Failures before publishing keep the previous material and clean up the new textures for retry. If publishing succeeds but assignment fails, the saved files remain available. Successful rows remain saved if another row fails.
 - Keep **Save layered project** checked to retain editable layers. Saving only `.gddraw` does not assign a scene material or mark the export as applied.
 
-For a 2D document, **Export Painted Material…** creates the same six textures and material with identity UV placement. It does not assign a scene object. You can reuse the exported resource from the Inspector or the material library. Ordinary 2D PNG save continues to export albedo alone.
+For a 2D document, **Export Painted Material…** creates the same seven textures and material with identity UV placement. It does not assign a scene object. You can reuse the exported resource from the Inspector or the material library. Ordinary 2D PNG save continues to export albedo alone.
 
 ## Coverage tools
 
@@ -86,7 +107,7 @@ For a 2D document, **Export Painted Material…** creates the same six textures 
 
 **Strength** appears before Size in Material mode for Brush, Eraser, and Fill. It uses a percentage and retains its value when switching between Color and Material.
 
-Changing the panel preview channel leaves the canvas and model unchanged. Painting still affects shared coverage of **all six channels**. Panel previews show the selected material with its placement, independently of coverage and other layers. Roughness runs from smooth black to rough white; metallic runs from nonmetal black to metal white.
+Changing the panel preview channel leaves the canvas and model unchanged. Painting still affects shared coverage of **all seven channels**. Panel previews show the selected material with its placement, independently of coverage and other layers. Roughness runs from smooth black to rough white; metallic runs from nonmetal black to metal white.
 
 ## Choosing versus replacing
 
@@ -96,7 +117,7 @@ Choosing another library material prepares it for the **next stroke**, which cre
 
 To keep the selected layer's coverage, choose another material and click **⋮ > Replace Selected Layer Material**. This explicitly replaces its source while preserving coverage and placement, and can be undone. Selecting a Material layer restores its saved source and placement in the panel, including sources no longer in the library.
 
-Open the gear button to set X/Y scale, offset, and repeat/clamp. The shared **Preview:** dropdown in placement settings and New/Edit/Import Material defaults to **Material**. It lists only channels with an assigned texture: Albedo, Roughness, Metallic, Normal, AO, and Height as available. Choosing a channel replaces the sphere with its image in the same preview area. Clearing the displayed channel's file returns to Material. Constant-only materials offer Material alone. The editor's channel images reflect the saved result, including channel selection, roughness inversion and value, normal strength, height depth/inversion, and output size. The sphere's checkerboard uses the transparency colors from Settings.
+Open the gear button to set X/Y scale, offset, and repeat/clamp. The shared **Preview:** dropdown in placement settings and New/Edit/Import Material defaults to **Material**. It lists only channels with an assigned texture: Albedo, Roughness, Metallic, Normal, AO, Height, and Emission as available. Choosing a channel replaces the sphere with its image in the same preview area. Clearing the displayed channel's file returns to Material. Constant-only materials offer Material alone. The editor's channel images reflect the saved result, including channel selection, roughness inversion and value, normal strength, height depth/inversion, and output size. The sphere's checkerboard uses the transparency colors from Settings.
 
 Scroll over a channel to zoom around the cursor; middle-drag to pan, or enable **Move** and left-drag. Move and middle-drag also pan the zoomed Material view. **Fit** centers the complete image. The percentage reports image zoom; non-square maps retain their aspect ratio. Navigation changes only the inspected view. Scale, Offset, and Repeat continue to control material placement. The Material view keeps its shape/light controls and separate zoom. Scale and Offset each have adjacent X/Y fields. Hover the gear or sphere to identify the material or layer being edited. **Apply** commits the settings; **Cancel** restores the previous values. Layer placement changes are one undo step and preserve coverage. Draft values do not affect painting. Coordinates are normalized to the full canvas and independent of coverage.
 
@@ -125,6 +146,10 @@ Drag a supported project `.tres` or `.res` material from Godot's FileSystem into
 References use Godot resource UIDs when available, with the last known path as a fallback. Moves through Godot update paths; UID-backed references also resolve after a rescan. If the source is missing or its identity changed, its tile remains available with **Locate File…** in the context menu. Locate reconnects the entry without changing the source file.
 
 The material editor shows the current **Location**, with buttons to reveal it in the FileSystem and copy the full path. Importing maps or a ZIP shows the **Source** separately from **Save location**. **Browse…** chooses the output file. **Save Copy…** starts beside the source material, or in the configured library for embedded and read-only materials. Copies saved to an explicit filename keep their new textures in a sibling `<filename>_assets/textures/` folder.
+
+Each channel's **Choose file…** starts in that channel's source folder, falling back to the material's source or library folder. For packed `.blend` and ZIP maps it opens the folder containing the source file. Packed maps are decoded in memory, rather than extracted beside the source; saving the material writes its individual texture files.
+
+Use **Reassign source textures** (the refresh icon beside Source) to reread the same folder, texture files, ZIP or `.blend` and reopen **Choose Material Textures**. Matching channel choices and the selected material/resolution are restored. **Use These Maps** applies the revised assignments while retaining your material name, tint, strengths and placement; **Cancel** keeps the current draft. The button is available while editing an imported texture source; saved Godot materials continue using their individual channel file controls.
 
 ### Editing library materials
 
@@ -167,7 +192,7 @@ Known precision/copy cleanup is explained in the review and the Channels info bu
 
 **Packed Blender textures do not require Blender or Python to be installed.** GDDraw reads the embedded PNG, JPEG, and WebP images in memory and presents channel assignments for review. It supports little-endian 32/64-bit legacy headers and the newer 17-byte header, including gzip and concatenated Zstandard compression with declared frame sizes. Original files are never modified or unpacked to disk. The source `.blend` path remains visible in the material editor; **Create** uses the normal material save workflow.
 
-This imports image maps, not Blender's material node graph: procedural textures, color adjustments, shader mixing, and linked external images are not converted. Unsupported formats such as EXR are listed as skipped. Materials without packed images show an explanation instead of claiming a successful conversion. Blend inputs are limited to 256 MiB on disk, 512 MiB expanded, 512 packed images, and 64 MiB per packed image. Scripts stored in a `.blend` file are never executed. A single texture also discovers matching files in the same folder. Common names such as BaseColor, Albedo, Diffuse, Roughness, Metallic, Metalness, Normal, AO, and Height populate the supported slots. A lone unclassified image is suggested as Albedo for review. When a pack contains both recognized texture sets and unclassified images, the recognized sets appear first. A separate image such as `Material_2001.png` remains available without replacing the default assignments for the named texture set.
+This imports image maps, not Blender's material node graph: procedural textures, color adjustments, shader mixing, and linked external images are not converted. Unsupported formats such as EXR are listed as skipped. Materials without packed images show an explanation instead of claiming a successful conversion. Blend inputs are limited to 256 MiB on disk, 512 MiB expanded, 512 packed images, and 64 MiB per packed image. Scripts stored in a `.blend` file are never executed. A single texture also discovers matching files in the same folder. Common names such as BaseColor, Albedo, Diffuse, Roughness, Metallic, Metalness, Normal, AO, Height, and Emission populate the supported slots. A lone unclassified image is suggested as Albedo for review. When a pack contains both recognized texture sets and unclassified images, the recognized sets appear first. A separate image such as `Material_2001.png` remains available without replacing the default assignments for the named texture set.
 
 Review dropdowns list likely channel matches first, followed by all other supported image files from the import selection or ZIP. Files from another detected material or resolution remain available for manual assignment, without changing automatic defaults. Preview images are excluded from automatic channel matching. Importing again replaces the draft and immediately displays the new import's preview while its full-resolution textures are prepared. Cancelling file selection or assignment review keeps the current draft and preview.
 
@@ -217,7 +242,7 @@ The default folder is `res://gddraw/materials`, configurable in **Edit > Prefere
 
 Supported `.tres` and `.res` resources use opaque `StandardMaterial3D` or GDDraw's generated displacement shader, per-pixel shading, and Mix blending. Albedo tint, roughness/metallic factors, scalar texture channel selectors, normal strength, AO, height depth/inversion, and UV1 scale/offset/repeat are resolved into an independent snapshot. Source files and textures are never modified. Refreshing the library does not change existing layers; layered files embed their source data.
 
-Painting snapshots are prepared in the background when chosen. Recently used sources share a bounded cache; larger sources still work but may need preparation again after eviction. Rapid clicks replace waiting selections, and only the latest choice becomes active. Loading text and progress appear in a reserved footer, keeping the grid fixed. Large sources can become ready for painting while their remaining detail continues to load; the status distinguishes brush loading from background detail loading. Operations requiring completed detail wait for it. A busy cursor appears over the material grid and the 2D/3D painting views while the source is loading; material strokes wait until it is ready. Color tools and view navigation remain usable, and normal cursor feedback returns on completion. Unsupported resources report a reason and require choosing a valid material before painting, so a failed selection cannot silently paint with the previous source. Material/texture reloads and Refresh Materials invalidate affected cached sources. Existing painted layers retain their independent snapshots. Thumbnail requests remain limited to nearby entries. Hover the library status text for scan-limit details. Transparency, HDR textures/colors, custom specular strength, scripted/multipass materials, arbitrary/modified shaders, triplanar mapping, vertex tint, and additional surface effects such as emission, clearcoat, and detail are not supported for material painting. Normal strength outside 0–1 and AO using UV2 or a custom direct-light effect are not supported for painting. Godot material import reports any omitted AO settings. Texture previews currently use nearest-neighbor sampling, independent of the source material's filter setting.
+Painting snapshots are prepared in the background when chosen. Recently used sources share a bounded cache; larger sources still work but may need preparation again after eviction. Rapid clicks replace waiting selections, and only the latest choice becomes active. Loading text and progress appear in a reserved footer, keeping the grid fixed. Large sources can become ready for painting while their remaining detail continues to load; the status distinguishes brush loading from background detail loading. Operations requiring completed detail wait for it. A busy cursor appears over the material grid and the 2D/3D painting views while the source is loading; material strokes wait until it is ready. Color tools and view navigation remain usable, and normal cursor feedback returns on completion. Unsupported resources report a reason and require choosing a valid material before painting, so a failed selection cannot silently paint with the previous source. Material/texture reloads and Refresh Materials invalidate affected cached sources. Existing painted layers retain their independent snapshots. Thumbnail requests remain limited to nearby entries. Hover the library status text for scan-limit details. Transparency, HDR albedo textures/colors, custom specular strength, scripted/multipass materials, arbitrary/modified shaders, triplanar mapping, vertex tint, and additional surface effects such as clearcoat and detail are not supported for material painting. Normal strength outside 0–1 and AO using UV2 or a custom direct-light effect are not supported for painting. Godot material import reports any omitted AO settings. Texture previews currently use nearest-neighbor sampling, independent of the source material's filter setting.
 
 **⋮ > Responsive painting preview** is enabled by default. On large surfaces, it can show Albedo while a stroke is active and refine the other material detail after release. It changes interactive feedback, not the final texture resolution or saved channels. Background refinement/loading is reported in the status area.
 
@@ -287,7 +312,7 @@ Centering changes the neutral height, not Amount or the height differences betwe
 
 Edge protection still tapers displacement near protected boundaries. Centering is not exact volume preservation and does not make stones wrap around corners. The reference is a bounded estimate over the whole height map; a cropped UV region may have a different average. Subdivision requirements, including cylinder caps, remain unchanged.
 
-The reference is saved in the embedded shader, so the material works without GDDraw at runtime. Preview, library editing and painted export compute it from the current map. Live painting uses existing CPU buffers, with a bounded texture cache for unchanged maps. Generated shader v5 adds this option; v1–v4 remain readable.
+The reference is saved in the embedded shader, so the material works without GDDraw at runtime. Preview, library editing and painted export compute it from the current map. Live painting uses existing CPU buffers, with a bounded texture cache for unchanged maps. Generated shader v5 adds this option; v6 adds emission. Earlier shader versions remain readable.
 
 ### Smooth displacement and older materials
 
@@ -301,8 +326,8 @@ Import feedback names skipped image formats, including EXR normal and roughness 
 
 ## Current boundaries
 
-- Packed texture output is not implemented; exports use six separate textures.
+- Packed texture output is not implemented; exports use seven separate textures.
 - Updates require the export record saved in the layered project; arbitrary existing materials cannot be overwritten through this workflow.
 - Canvas resize, crop, scale, and albedo-only merging/rasterizing are blocked when they would lose material data. Material masks cannot yet be moved or transformed as pixel selections.
-- Individual-channel painting, accurate picking on displaced geometry, and emission remain future work.
+- Individual-channel painting and accurate picking on displaced geometry remain future work.
 - Source tiles share a bounded cache, and short strokes update their affected area. Large fills, source imports, full previews, and history restoration can still pause; performance depends on texture size, model complexity, and layer count.

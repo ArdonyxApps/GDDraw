@@ -1022,6 +1022,7 @@ func _update_sphere_preview() -> void:
 	material.metallic_texture_channel = BaseMaterial3D.TEXTURE_CHANNEL_RED
 	material.normal_enabled = material.normal_texture != null
 	material.ao_enabled = material.ao_texture != null
+	Source.Emission.configure(material, material.emission_texture, source.get_value(&"emission"))
 	Source.HeightMap.configure(material, material.heightmap_texture, source.get_parallax())
 	material.ao_texture_channel = BaseMaterial3D.TEXTURE_CHANNEL_RED
 	Library.Displacement.attach(material, source.get_displacement())

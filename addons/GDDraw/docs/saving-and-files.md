@@ -16,7 +16,7 @@ PNG is the final visible color/Albedo image for a single paint target.
 - PNG output merges visible layers and groups using their opacity.
 - Content outside the canvas boundary is not part of the exported image.
 
-PNG cannot preserve the editable layer hierarchy, Roughness, Metallic, Normal, AO, or Height. Use material export for those channels.
+PNG cannot preserve the editable layer hierarchy, Roughness, Metallic, Normal, AO, Height, or Emission. Use material export for those channels.
 
 For 3D **Save As & Reassign**, GDDraw assigns a new local material rather than changing a material shared by other objects. An existing mesh-wide override must include every affected surface in the reviewed hierarchy; a hidden per-surface assignment is not treated as success. Save the scene to retain reassignment.
 
@@ -27,7 +27,7 @@ Choose **File > Save Layered Project** to write a `.gddraw` document. It preserv
 - Paint layers and nested groups.
 - Editable Gradient layers, including color stops, endpoints, and fixed selection masks.
 - Editable Text layers, including text, embedded font data, layout, colors, and fixed selection masks.
-- Material layer source snapshots, coverage masks, and texture placement, when present.
+- Material layer source snapshots, coverage masks, and texture placement, including floating-point Emission data when present.
 - Editable Albedo tints, parallax choices, saved material defaults, and surface displacement overrides.
 - Layer pixels and out-of-canvas bounds.
 - Names, order, visibility, opacity, and locking.
@@ -38,11 +38,11 @@ Choose **File > Save Layered Project** to write a `.gddraw` document. It preserv
 
 For 3D projects, mesh geometry remains in the Godot Scene and is not silently duplicated into the layered file.
 
-GDDraw 0.5.0 reads layered formats 1–10. New coordinated documents use format 9, or format 10 when editable material adjustments need their original maps and defaults. Older plugin builds may not read newer formats. Saving a layered project does not export textures or assign a scene material.
+GDDraw 0.5.0 reads layered formats 1–11. New coordinated documents use format 9, format 10 when editable material adjustments need their original maps and defaults, or format 11 when Emission data is present. Documents without emission retain their existing format requirements. Older plugin builds may not read newer formats. Saving a layered project does not export textures or assign a scene material.
 
 ## Material export and updates
 
-For a 3D Material target, **File > Save** or **Export Painted Material…** opens the combined review. The first **Export & Assign** uses a new `.tres` destination and writes Albedo, Roughness, Metallic, Normal, and AO as PNG, plus floating-point Height as EXR. Displacement exports contain GDDraw's embedded shader; other exports use `StandardMaterial3D`. Both render without GDDraw installed.
+For a 3D Material target, **File > Save** or **Export Painted Material…** opens the combined review. The first **Export & Assign** uses a new `.tres` destination and writes Albedo, Roughness, Metallic, Normal, and AO as PNG, plus floating-point Height and RGB Emission as EXR. Emission brightness above 1 survives export. Displacement exports contain GDDraw's embedded shader; other exports use `StandardMaterial3D`. Both render without GDDraw installed.
 
 Assignments affect every binding listed for that target and use editor undo. Save the Godot scene afterwards. Reopening the `.gddraw` checks the original or recorded exported material and its placement before reattaching it to the scene.
 

@@ -4,6 +4,7 @@ signal created(choice: Dictionary)
 signal reveal_requested(path: String)
 const Location := preload("res://addons/GDDraw/gddraw_asset_location.gd")
 var location: Location
+var reassign_button: Button
 var destination: Location
 var destination_picker: FileDialog
 var default_folder := Library.DEFAULT_FOLDER
@@ -38,6 +39,11 @@ var _import_candidates := PackedStringArray()
 const Importer := preload("res://addons/GDDraw/gddraw_material_import.gd")
 var title_edit: LineEdit
 var color: ColorPickerButton
+var emission_color: ColorPickerButton
+var emission_strength: SpinBox
+var emission_blend: OptionButton
+var emission_operator := BaseMaterial3D.EMISSION_OP_MULTIPLY
+var emission_intensity := Library.Source.Emission.REFERENCE_INTENSITY
 var roughness: SpinBox
 var roughness_invert: CheckBox
 var _roughness_edit_record := false
@@ -59,6 +65,7 @@ var notice: Label
 var picker: FileDialog
 var textures := {}
 var texture_labels := {}
+var _texture_paths := {}
 const TextureSize := preload("res://addons/GDDraw/gddraw_material_texture_size.gd")
 var texture_size: TextureSize
 var selectors := {}
@@ -73,10 +80,13 @@ var import_summary: Label
 var import_suggestions_button: Button
 var _import_sets: Array = []
 var _review_group_index := -1
+var _source_set_key := ""
+var _reassign_settings: StandardMaterial3D
 
 func _init() -> void:
 	task = Task.new()
 	add_child(task)
+	task.operation_cancelled.connect(_clear_import_review)
 	title = "New Material"
 	ok_button_text = "Create"
 	dialog_hide_on_ok = false
@@ -99,6 +109,20 @@ func _init() -> void:
 	header.add_child(import_button)
 	location = Location.new()
 	location.reveal_requested.connect(func(path): reveal_requested.emit(path))
+	reassign_button = Button.new()
+	reassign_button.icon = preload("res://addons/GDDraw/icons/refresh-ccw/refresh-ccw_0.svg")
+	reassign_button.tooltip_text = "Reassign source textures: reopen the original folder, ZIP or .blend and choose its maps again."
+	reassign_button.custom_minimum_size = Vector2(28, 28)
+	reassign_button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	reassign_button.add_theme_constant_override("icon_max_width", 18)
+	reassign_button.add_theme_constant_override("h_separation", 0)
+	for state in ["normal", "hover", "pressed", "disabled", "focus"]:
+		reassign_button.add_theme_stylebox_override(state, location.reveal.get_theme_stylebox(state).duplicate())
+	reassign_button.pressed.connect(func():
+		if not import_sources.is_empty(): _import_files(import_sources.duplicate(), true))
+	location.add_child(reassign_button)
+	location.move_child(reassign_button, 2)
+	reassign_button.hide()
 	column.add_child(location)
 	destination = Location.new()
 	destination.caption.text = "Save location"
@@ -171,9 +195,7 @@ func _init() -> void:
 		button.clip_text = true
 		button.custom_minimum_size.x = 140
 		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		button.pressed.connect(func():
-			picking = channel
-			picker.popup_centered_ratio(0.7))
+		button.pressed.connect(func(): _open_texture_picker(channel))
 		channels.add_child(button)
 		texture_labels[channel] = button
 		var clear := Button.new()
@@ -182,10 +204,12 @@ func _init() -> void:
 		clear.tooltip_text = "Clear " + str(channel) + " texture"
 		clear.pressed.connect(func():
 			textures.erase(channel)
+			_texture_paths.erase(channel)
 			_draft_images.erase(channel)
 			button.text = "Choose file…"
 			button.tooltip_text = ""
 			_update_texture_size()
+			if channel == &"emission": emission_color.color = Color.BLACK
 			if channel == &"roughness":
 				roughness_invert.set_pressed_no_signal(false)
 				roughness_invert.disabled = true
@@ -229,6 +253,26 @@ func _init() -> void:
 					_roughness_edit_record = true
 					_schedule())
 				invert = roughness_invert
+			&"emission":
+				emission_color = ColorPickerButton.new()
+				emission_color.color = Color.BLACK
+				emission_color.edit_alpha = false
+				emission_color.tooltip_text = "Emission color. With a texture, Tint multiplies its color and Add adds this color."
+				emission_color.custom_minimum_size = Vector2(72, 28)
+				emission_color.color_changed.connect(func(_value): _schedule())
+				component = emission_color
+				emission_strength = spin("Emission strength", 0, Library.Source.Emission.MAX_STRENGTH, 0.1, 1)
+				emission_strength.tooltip_text = "Emission strength. Values above 1 retain their brightness when saved. Scene glow and indirect lighting depend on Godot's environment settings."
+				value = emission_strength
+				emission_blend = OptionButton.new()
+				emission_blend.add_item("Tint", BaseMaterial3D.EMISSION_OP_MULTIPLY)
+				emission_blend.add_item("Add", BaseMaterial3D.EMISSION_OP_ADD)
+				emission_blend.tooltip_text = "How the emission color combines with the texture."
+				emission_blend.disabled = true
+				emission_blend.item_selected.connect(func(index):
+					emission_operator = emission_blend.get_item_id(index)
+					_schedule())
+				invert = emission_blend
 			&"metallic":
 				metallic = spin("Metallic value", 0, 1, 0.01, 0)
 				value = metallic
@@ -370,16 +414,25 @@ func reset_session() -> void:
 	for options in import_channels.values(): options.clear()
 	import_summary.text = ""
 	_review_group_index = -1
+	_source_set_key = ""
+	_reassign_settings = null
 	import_suggestions_button.hide()
 	import_review.hide()
 	import_picker.hide()
 	picker.hide()
 	info_dialog.hide()
 	textures.clear()
+	_texture_paths.clear()
 	preview_view.reset()
 	_draft_images.clear()
 	title_edit.clear()
 	color.color = Color.WHITE
+	emission_color.color = Color.BLACK
+	emission_strength.set_value_no_signal(1)
+	emission_operator = BaseMaterial3D.EMISSION_OP_MULTIPLY
+	emission_intensity = Library.Source.Emission.REFERENCE_INTENSITY
+	emission_blend.select(0)
+	emission_blend.disabled = true
 	roughness.set_value_no_signal(1)
 	roughness_invert.set_pressed_no_signal(false)
 	roughness_invert.disabled = true
@@ -487,6 +540,7 @@ func _update_locations() -> void:
 		location.field.text = origin + " (+%d files)" % (import_sources.size() - 1)
 		location.field.tooltip_text = "\n".join(import_sources)
 	location.visible = not origin.is_empty()
+	reassign_button.visible = not import_sources.is_empty() and not (import_sources.size() == 1 and import_sources[0].get_extension().to_lower() in ["tres", "res"] and not DirAccess.dir_exists_absolute(import_sources[0]))
 	destination.visible = edit_path.is_empty()
 	destination.show_path(proposed_path())
 
@@ -554,7 +608,8 @@ func _update_channel_preview() -> void:
 		if other != channel: value.set(str(other) + "_texture", null)
 	value.normal_enabled = channel == &"normal"
 	value.ao_enabled = channel == &"ao"
-	var key := _preview_key() + str(channel) + var_to_str([color.color, roughness.value, metallic.value, normal_strength.value, height_depth.value, height_invert.button_pressed])
+	value.emission_enabled = channel == &"emission"
+	var key := _preview_key() + str(channel) + var_to_str([color.color, roughness.value, metallic.value, normal_strength.value, height_depth.value, height_invert.button_pressed, emission_color.color, emission_strength.value, emission_operator])
 	for selector in selectors.values(): key += str(selector.selected)
 	var placement := {"scale": Vector2(scale_x.value, scale_y.value), "offset": Vector2(offset_x.value, offset_y.value), "repeat": repeat_button.button_pressed}
 	preview_view.channel_view.set_placement(placement.scale, placement.offset, placement.repeat, channel in Library.Source.SCALAR_CHANNELS)
@@ -634,6 +689,25 @@ func _schedule() -> void:
 	if preview_view: preview_view.set_channels(textures.keys())
 	if timer and is_inside_tree() and visible: timer.start()
 
+func _open_texture_picker(channel: StringName) -> void:
+	picking = channel
+	var candidates: Array = [_texture_paths.get(channel, "")]
+	var texture: Texture2D = textures.get(channel)
+	if texture: candidates.append(texture.resource_path)
+	candidates.append_array(_texture_paths.values())
+	candidates.append_array(Array(import_sources))
+	candidates.append_array([source_path, edit_path, default_folder, "res://"])
+	for candidate in candidates:
+		var path := str(candidate).replace("\\", "/").get_slice("::", 0)
+		if path.is_empty() or (not path.is_absolute_path() and not path.begins_with("res://") and not path.begins_with("user://")): continue
+		path = ProjectSettings.globalize_path(path)
+		var folder := path if DirAccess.dir_exists_absolute(path) else path.get_base_dir()
+		if not DirAccess.dir_exists_absolute(folder): continue
+		picker.current_file = ""
+		picker.current_dir = folder
+		break
+	picker.popup_centered_ratio(0.7)
+
 func _texture_selected(path: String) -> void:
 	picker.hide()
 	if task.busy(): return
@@ -673,6 +747,7 @@ func _texture_selected(path: String) -> void:
 
 func _set_texture(channel: StringName, resource: Texture2D, path: String) -> void:
 	textures[channel] = resource
+	_texture_paths[channel] = path
 	texture_labels[channel].text = path.get_file()
 	texture_labels[channel].tooltip_text = path
 	if channel == &"roughness":
@@ -682,11 +757,16 @@ func _set_texture(channel: StringName, resource: Texture2D, path: String) -> voi
 		_roughness_edit_record = roughness_invert.button_pressed
 		if roughness_invert.button_pressed: show_message("Smoothness map detected; Invert enabled for Roughness.", false)
 	if channel == &"metallic": metallic.value = 1.0
+	if channel == &"emission" and emission_color.color == Color.BLACK:
+		emission_color.color = Color.WHITE
+		emission_operator = BaseMaterial3D.EMISSION_OP_MULTIPLY
+		emission_blend.select(0)
 	if channel == &"heightmap": use_parallax.disabled = false
 	_update_texture_size()
 	_schedule()
 
 func _update_texture_size() -> void:
+	emission_blend.disabled = not textures.has(&"emission")
 	var reference := Vector2i.ZERO
 	var sizes: Array[Vector2i] = []
 	for channel in textures:
@@ -745,20 +825,22 @@ func _build_import_dialogs() -> void:
 	import_summary.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	fields.add_child(import_summary)
 
-func _import_files(paths: PackedStringArray) -> void:
+func _import_files(paths: PackedStringArray, reassign := false) -> void:
 	# FileDialog emits selection before closing. Release its exclusive window
 	# before opening import progress or the assignment review.
 	import_picker.hide()
 	if task.busy(): return
+	_reassign_settings = material() if reassign else null
 	_import_candidates = paths.duplicate()
 	# Godot resources involve the renderer; raw file discovery is CPU-only.
 	if paths.size() == 1 and paths[0].get_extension().to_lower() in ["tres", "res"]:
 		_discovered(Importer.discover(paths))
 	else:
-		task.run(func(job): return Importer.discover(paths, job), _discovered, "Finding Material Textures")
+		task.run(func(job): return Importer.discover(paths, job), func(result): _discovered(result, reassign), "Finding Material Textures")
 
-func _discovered(result: Dictionary) -> void:
+func _discovered(result: Dictionary, reassign := false) -> void:
 	if not result.ok:
+		_clear_import_review()
 		show_message(result.message)
 		return
 	if result.has("material"):
@@ -767,10 +849,15 @@ func _discovered(result: Dictionary) -> void:
 	_import_sets = result.sets
 	import_sets.clear()
 	for group in _import_sets: import_sets.add_item(group.label)
-	_select_import_set(0)
-	var ambiguous: bool = _import_sets[0].get("requires_review", false) or not _import_sets[0].unassigned.is_empty()
-	for maps in _import_sets[0].maps.values(): ambiguous = ambiguous or maps.size() > 1
-	if _import_sets.size() == 1 and not ambiguous:
+	var selected := 0
+	if reassign:
+		for index in _import_sets.size():
+			if _import_sets[index].identity.key == _source_set_key: selected = index
+	import_sets.select(selected)
+	_select_import_set(selected)
+	var ambiguous: bool = _import_sets[selected].get("requires_review", false) or not _import_sets[selected].unassigned.is_empty()
+	for maps in _import_sets[selected].maps.values(): ambiguous = ambiguous or maps.size() > 1
+	if _import_sets.size() == 1 and not ambiguous and not reassign:
 		_accept_import_set()
 	else:
 		import_review.popup_centered(Vector2i(580, 300))
@@ -796,6 +883,13 @@ func _select_import_set(index: int) -> void:
 				if suggestion.file == file: tooltip += "\nFrom " + str(suggestion.group) + "\n" + str(suggestion.reason)
 			options.set_item_tooltip(options.item_count - 1, tooltip)
 		options.select(1 if group.maps[channel].size() == 1 else 0)
+		if _reassign_settings and group.identity.key == _source_set_key:
+			if not textures.has(channel): options.select(0)
+			else:
+				for choice in range(1, options.item_count):
+					if _same_import_texture(channel, options.get_item_metadata(choice)):
+						options.select(choice)
+						break
 	import_summary.text = "Review assignments before importing. Duplicate or unclassified files require a choice. Unsupported maps: %d." % group.ignored.size()
 	if group.has("import_note"): import_summary.text += "\n" + str(group.import_note)
 	if group.has("grouping_note"): import_summary.text += "\n" + str(group.grouping_note)
@@ -842,9 +936,36 @@ func _accept_import_set() -> void:
 		if not result.ok:
 			show_message(result.message)
 			return
-		_populate_import(Importer.materialize_set(result, true))
+		var imported := Importer.materialize_set(result, true)
+		if _reassign_settings: _retain_reassign_settings(imported, assignments)
+		_populate_import(imported)
 		_clear_import_review()
 	, "Loading Material Textures")
+
+func _same_import_texture(channel: StringName, file: Dictionary) -> bool:
+	if not _texture_paths.has(channel) or Importer.Paths.path_key(_texture_paths[channel]) != Importer.Paths.path_key(file.path): return false
+	return str(file.label) == texture_labels[channel].text if file.has("entry") or file.has("blend_image") else true
+
+func _retain_reassign_settings(imported: Dictionary, assignments: Dictionary) -> void:
+	# Reassignment changes maps; retain the user's name, placement, colors and
+	# strengths. A newly added scalar/emission map still gets useful defaults.
+	var incoming: StandardMaterial3D = imported.material
+	var previous := _reassign_settings
+	for property in ["resource_name", "albedo_color", "normal_scale", "heightmap_scale", "heightmap_flip_texture", "heightmap_deep_parallax", "heightmap_min_layers", "heightmap_max_layers", "uv1_scale", "uv1_offset", "texture_repeat"]:
+		incoming.set(property, previous.get(property))
+	for channel in [&"roughness", &"metallic"]:
+		if previous.get(str(channel) + "_texture") or not assignments.has(channel): incoming.set(str(channel), previous.get(str(channel)))
+	for channel in selectors:
+		if assignments.has(channel) and _same_import_texture(channel, assignments[channel]):
+			incoming.set(str(channel) + "_texture_channel", previous.get(str(channel) + "_texture_channel"))
+	if assignments.has(&"roughness") and _same_import_texture(&"roughness", assignments[&"roughness"]):
+		incoming.set_meta(Library.RoughnessMap.DRAFT_INVERT, roughness_invert.button_pressed)
+	if previous.emission_enabled:
+		incoming.emission_enabled = true
+		for property in ["emission", "emission_energy_multiplier", "emission_operator"]: incoming.set(property, previous.get(property))
+		if ProjectSettings.get_setting(Library.Source.Emission.PHYSICAL_UNITS, false): incoming.emission_intensity = previous.emission_intensity
+	Library.Source.HeightMap.set_parallax(incoming, incoming.heightmap_texture != null and Library.Source.HeightMap.parallax_enabled(previous))
+	Library.Displacement.attach(incoming, Library.Displacement.settings(previous))
 
 func _clear_import_review() -> void:
 	# Packed .blend candidates own encoded image bytes; release them after the
@@ -854,6 +975,7 @@ func _clear_import_review() -> void:
 	for options in import_channels.values(): options.clear()
 	import_summary.text = ""
 	_review_group_index = -1
+	_reassign_settings = null
 	import_suggestions_button.hide()
 
 func _populate_import(result: Dictionary) -> void:
@@ -874,6 +996,11 @@ func _populate_import(result: Dictionary) -> void:
 	displacement_controls.load_settings(displacement)
 	if edit_path.is_empty(): title_edit.text = incoming.resource_name
 	color.color = incoming.albedo_color
+	emission_color.color = incoming.emission if incoming.emission_enabled else Color.BLACK
+	emission_strength.set_value_no_signal(incoming.emission_energy_multiplier if incoming.emission_enabled else 1.0)
+	emission_operator = incoming.emission_operator
+	emission_intensity = incoming.emission_intensity
+	emission_blend.select(emission_blend.get_item_index(emission_operator))
 	roughness.set_value_no_signal(incoming.roughness)
 	roughness_invert.set_pressed_no_signal(incoming.get_meta(Library.RoughnessMap.DRAFT_INVERT, false))
 	_roughness_edit_record = roughness_invert.button_pressed
@@ -883,10 +1010,12 @@ func _populate_import(result: Dictionary) -> void:
 	height_invert.set_pressed_no_signal(incoming.heightmap_flip_texture)
 	use_parallax.set_pressed_no_signal(Library.Source.HeightMap.parallax_enabled(incoming))
 	textures.clear()
+	_texture_paths = result.get("texture_paths", {}).duplicate()
+	_source_set_key = str(result.get("set_key", ""))
 	_draft_images = result.get("images", {})
 	for channel in Library.Source.CHANNELS:
 		var texture: Texture2D = incoming.get(str(channel) + "_texture")
-		if channel in [&"normal", &"ao"] and not incoming.get(str(channel) + "_enabled"): texture = null
+		if channel in [&"normal", &"ao", &"emission"] and not incoming.get(str(channel) + "_enabled"): texture = null
 		if channel == &"heightmap" and not Library.Source.HeightMap.has_height(incoming): texture = null
 		var button: Button = texture_labels[channel]
 		if texture:
@@ -937,6 +1066,11 @@ func material() -> StandardMaterial3D:
 	var result := StandardMaterial3D.new()
 	result.resource_name = title_edit.text.strip_edges()
 	result.albedo_color = color.color
+	result.emission_enabled = textures.has(&"emission") or emission_color.color != Color.BLACK
+	result.emission = emission_color.color
+	result.emission_energy_multiplier = emission_strength.value
+	result.emission_operator = emission_operator if textures.has(&"emission") else BaseMaterial3D.EMISSION_OP_ADD
+	if ProjectSettings.get_setting(Library.Source.Emission.PHYSICAL_UNITS, false): result.emission_intensity = emission_intensity
 	result.roughness = roughness.value
 	result.set_meta(Library.RoughnessMap.DRAFT_INVERT, roughness_invert.button_pressed)
 	result.metallic = metallic.value

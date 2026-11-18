@@ -8,6 +8,7 @@ var job: Job
 var _completion: Callable
 var _message: Label
 var _progress: ProgressBar
+var cancellation_text := "Cancelling after the current map…"
 
 func _init() -> void:
 	title = "Preparing Material"
@@ -37,7 +38,7 @@ func run(operation: Callable, completion: Callable, caption: String) -> bool:
 	var error := job.start(operation)
 	if error != OK:
 		job = null
-		completion.call({"ok": false, "message": "Could not start material processing."})
+		completion.call({"ok": false, "message": "Could not start background processing."})
 		return false
 	_completion = completion
 	title = caption
@@ -51,7 +52,7 @@ func run(operation: Callable, completion: Callable, caption: String) -> bool:
 func cancel() -> void:
 	if not job: return
 	job.cancel()
-	_message.text = "Cancelling after the current map…"
+	_message.text = cancellation_text
 	get_ok_button().disabled = true
 
 func _process(_delta: float) -> void:

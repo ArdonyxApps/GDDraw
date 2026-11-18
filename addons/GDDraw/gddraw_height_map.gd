@@ -55,10 +55,10 @@ static func valid(image: Image) -> bool:
 	return true
 
 static func extension(channel: StringName) -> String:
-	return ".exr" if channel == &"heightmap" else ".png"
+	return ".exr" if channel in [&"heightmap", &"emission"] else ".png"
 
 static func save(image: Image, path: String) -> Error:
-	return image.save_exr(path, true) if path.get_extension() == "exr" else image.save_png(path)
+	return image.save_exr(path, image.get_format() == Image.FORMAT_RF) if path.get_extension() == "exr" else image.save_png(path)
 
 static func apply_coverage(image: Image, mask: PackedByteArray, rgba_mask := false) -> void:
 	var values := image.get_data().to_float32_array()

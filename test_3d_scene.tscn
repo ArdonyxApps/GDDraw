@@ -1,0 +1,31 @@
+[gd_scene format=3 uid="uid://wrf1e04qj5kd"]
+
+[ext_resource type="PackedScene" uid="uid://dpd7ywhi1b62o" path="res://bk_assets/models/scan-old-building-street/scan-old-building-street_gltf_godot.glb" id="1_wax8m"]
+[ext_resource type="PackedScene" uid="uid://c80qofix68wad" path="res://bk_assets/models/trolley-with-boxes/trolley-with-boxes_gltf_godot.glb" id="2_ild75"]
+[ext_resource type="PackedScene" uid="uid://c052fmb1l6vvk" path="res://bk_assets/models/cardboard-box/cardboard-box_gltf_godot.glb" id="3_natfl"]
+[ext_resource type="Material" uid="uid://3c5s30pkcbmq" path="res://gddraw/materials/mesh_instance_3d_·_material_0_·_albedo_002/mesh_instance_3d_·_material_0_·_albedo_002.tres" id="4_ild75"]
+
+[sub_resource type="BoxMesh" id="BoxMesh_1gcmh"]
+size = Vector3(1, 2.6417236, 3.0281982)
+
+[node name="Node3D" type="Node3D" unique_id=1647776101]
+
+[node name="upload" parent="." unique_id=790503076 instance=ExtResource("1_wax8m")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.4761583, 0, 0.16362119)
+
+[node name="upload2" parent="." unique_id=600435115 instance=ExtResource("2_ild75")]
+transform = Transform3D(-1.2766469, 0, 1.5395366, 0, 2, 0, -1.5395366, 0, -1.2766469, -4.91171, 0, -1.2092485)
+
+[node name="upload3" parent="." unique_id=2059951660 instance=ExtResource("3_natfl")]
+transform = Transform3D(1.5423833, 0, 1.2732061, 0, 2, 0, -1.2732061, 0, 1.5423833, 0.8921796, -0.08026898, -1.213778)
+
+[node name="upload3" parent="upload3" unique_id=401593212 instance=ExtResource("3_natfl")]
+transform = Transform3D(0.3816651, 0, 0.9243008, 0, 1, 0, -0.9243008, 0, 0.3816651, -0.8574164, 0.058021367, -0.9673788)
+
+[node name="MeshInstance3D" type="MeshInstance3D" parent="." unique_id=644764649]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 3.706599, 0.8208618, -0.4840231)
+mesh = SubResource("BoxMesh_1gcmh")
+surface_material_override/0 = ExtResource("4_ild75")
+
+[node name="upload4" parent="." unique_id=1198203425 instance=ExtResource("3_natfl")]
+transform = Transform3D(0.3816651, 0, 0.9243008, 0, 1, 0, -0.9243008, 0, 0.3816651, -0.8574164, 0.058021367, -0.9673788)

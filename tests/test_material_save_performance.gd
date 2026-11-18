@@ -24,17 +24,17 @@ func reuse_workflow() -> void:
 	var cold := Export.write_textures(target, output_dir + "/cold.tres", [], true)
 	var pending := Export.write_textures(target, output_dir + "/cached.tres", [], true, cache)
 	check(cold.status == "ok" and pending.status == "ok", "cached and cold saves prepare")
-	check(pending.timings.cached_channels == 6 and cold.timings.cached_channels == 0, "matching preview skips all six channel bakes")
+	check(pending.timings.cached_channels == Export.CHANNELS.size() and cold.timings.cached_channels == 0, "matching preview skips all material channel bakes")
 	for channel in Export.CHANNELS:
 		check(cold.images[channel].get_data() == pending.images[channel].get_data(), "cached export exactly matches compositor: " + str(channel))
 	var path: String = pending.paths.material
 	var finished := complete(target, pending)
-	check(finished.status == "ok" and finished.record.channel_receipts.size() == 6, "saved material records every channel fingerprint")
+	check(finished.status == "ok" and finished.record.channel_receipts.size() == Export.CHANNELS.size(), "saved material records every channel fingerprint")
 	var first_paths: Dictionary = finished.record.paths.duplicate()
 	Export.discard_pending(cold)
 	# No changed pixels means no new files and no unnecessary import work.
 	pending = Export.write_textures(target, path, [], true, cache)
-	check(pending.timings.reused_channels == 6 and pending.written.is_empty(), "unchanged update reuses every PNG")
+	check(pending.timings.reused_channels == Export.CHANNELS.size() and pending.written.is_empty(), "unchanged update reuses every channel texture")
 	check(pending.paths == first_paths, "unchanged update retains exact texture paths")
 	Export.discard_pending(pending)
 	for channel in Export.CHANNELS: check(FileAccess.file_exists(first_paths[channel]), "cleanup never removes reused channel: " + str(channel))
@@ -49,12 +49,12 @@ func reuse_workflow() -> void:
 		await process_frame
 		if dock._batch_texture_save_stage == dock.BatchTextureSaveStage.IDLE: break
 	check(not requested_import and dock._batch_texture_save_stage == dock.BatchTextureSaveStage.IDLE, "unchanged batch skips pre-import filesystem scan")
-	check(dock._last_material_save_timings.materials[0].written_channels == 0 and dock._last_material_save_timings.materials[0].reused_channels == 6, "unchanged batch publishes with zero new texture imports")
+	check(dock._last_material_save_timings.materials[0].written_channels == 0 and dock._last_material_save_timings.materials[0].reused_channels == Export.CHANNELS.size(), "unchanged batch publishes with zero new texture imports")
 	# Change only albedo. A stale preview must not be reused, even at the same size.
 	target.replace_material_source(layer_id, Payload.Source.create(Color.BLUE, 0.3, 0.7))
 	pending = Export.write_textures(target, path, [], true, cache)
 	check(pending.timings.cached_channels == 0, "stale preview revision falls back to baking")
-	check(pending.timings.written_channels == 1 and pending.timings.reused_channels == 5, "albedo-only edit writes one map")
+	check(pending.timings.written_channels == 1 and pending.timings.reused_channels == Export.CHANNELS.size() - 1, "albedo-only edit writes one map")
 	check(pending.paths.albedo != first_paths.albedo and pending.images.albedo.get_pixel(2, 2) == Color.BLUE, "new albedo reflects current artwork")
 	for channel in Export.CHANNELS:
 		if channel != &"albedo": check(pending.paths[channel] == first_paths[channel], "unchanged map retains previous file: " + str(channel))
@@ -63,19 +63,19 @@ func reuse_workflow() -> void:
 	var reopened = dock._layer_session.get_script().new()
 	check(Document.save_session(dock._layer_session, archive).ok and Document.load_into_session(archive, reopened).ok, "channel receipts survive archive round trip")
 	var reopened_pending := Export.write_textures(reopened.get_active_target(), path, [], true)
-	check(reopened_pending.timings.reused_channels == 6, "reopened project can reuse all unchanged channels")
+	check(reopened_pending.timings.reused_channels == Export.CHANNELS.size(), "reopened project can reuse all unchanged channels")
 	Export.discard_pending(reopened_pending)
 	# Live brush previews and malformed cached channels must never reach output.
 	cache = dock._material_surface_channels(target)
 	cache.live = true
 	pending = Export.write_textures(target, path, [], true, cache)
-	check(pending.timings.cached_channels == 0 and pending.timings.reused_channels == 6, "uncommitted stroke preview is ignored")
+	check(pending.timings.cached_channels == 0 and pending.timings.reused_channels == Export.CHANNELS.size(), "uncommitted stroke preview is ignored")
 	Export.discard_pending(pending)
 	cache.live = false
 	var valid_image: Image = cache.roughness.image
 	cache.roughness.image = Image.create_empty(4, 4, false, Image.FORMAT_R8)
 	pending = Export.write_textures(target, path, [], true, cache)
-	check(pending.timings.cached_channels == 5 and pending.timings.reused_channels == 6, "wrong-size cached channel is recomposed correctly")
+	check(pending.timings.cached_channels == Export.CHANNELS.size() - 1 and pending.timings.reused_channels == Export.CHANNELS.size(), "wrong-size cached channel is recomposed correctly")
 	Export.discard_pending(pending)
 	cache.roughness.image = valid_image
 	pending = Export.write_textures(target, path, [], true, cache)
@@ -111,7 +111,7 @@ func reuse_workflow() -> void:
 	config.set_value("params", "process/channel_remap/red", 1)
 	config.save(old_roughness + ".import")
 	pending = Export.write_textures(target, path, [], true)
-	check(pending.paths.roughness != old_roughness and pending.timings.reused_channels == 5, "changed import settings require a fresh map")
+	check(pending.paths.roughness != old_roughness and pending.timings.reused_channels == Export.CHANNELS.size() - 1, "changed import settings require a fresh map")
 	Export.discard_pending(pending)
 	dock.free()
 	await process_frame

@@ -28,11 +28,11 @@ Scene-object rows use familiar Godot node icons where a matching icon is availab
 
 ## Material layers
 
-A Material layer stores its source's six surface channels, one painted coverage mask, and UV scale/offset/repeat. Its mask, opacity, visibility, and inherited group opacity control all channels together. Material Eraser removes coverage to reveal the layers below; Color Eraser works on ordinary paint layers.
+A Material layer stores its source's seven surface channels, including Emission, one painted coverage mask, and UV scale/offset/repeat. Its mask, opacity, visibility, and inherited group opacity control all channels together. Material Eraser removes coverage to reveal the layers below; Color Eraser works on ordinary paint layers.
 
 Select a Material layer to restore its material and placement in the Materials panel. Quick settings can adjust its tint, mapping, repeat, and parallax with **Apply** and **Cancel**. These layer edits are undoable and keep the original library file intact. Choosing a different library tile instead prepares that material for upcoming strokes. Use **Replace Selected Layer Material** to change the selected layer's source while retaining its existing mask.
 
-The first changed Material stroke on an imported 3D target captures its original surface as a locked **Imported surface** layer. This preserves unpainted roughness, metallic, normal, AO, and height data. Existing tinted Color artwork can appear in an **Imported color layers** group, which retains its original appearance.
+The first changed Material stroke on an imported 3D target captures its original surface as a locked **Imported surface** layer. This preserves unpainted roughness, metallic, normal, AO, height, and emission data. Existing tinted Color artwork can appear in an **Imported color layers** group, which retains its original appearance.
 
 Material layers support grouping, ordering, duplication, visibility, opacity, locks, and undo. Albedo-only merge/rasterize operations and unsupported mask transforms are blocked when they would discard material data. Save a `.gddraw` project to retain the complete layer; PNG output contains flattened Albedo only. See [Materials](materials.md) for painting, adjustments, and export.
 
@@ -109,6 +109,8 @@ Right-click a paint layer or group for actions appropriate to that row, includin
 - Delete.
 
 The context menu shows each available keyboard shortcut in a muted, right-aligned column. With the Layers tree focused, use `Ctrl+X`, `Ctrl+C`, and `Ctrl+V` for layer-node clipboard actions; `Ctrl+J` to duplicate; `Delete` to remove; `Ctrl+Shift+N` to add a paint layer; and `Ctrl+G` to group the selection. Duplicate, Delete, and Group also support multiple selected items. These follow Affinity's familiar layer shortcuts and do not replace `Ctrl+D` for duplicating a canvas pixel selection.
+
+With the canvas focused, image paste reuses the sole default empty Base or creates a new Paint layer above the selected layer in an existing document. Position the floating image, then press Enter to confirm or Escape to cancel. Paste, layer creation, placement, and any accepted canvas resize are one undo action. See [Image clipboard](tools.md#copy-images-between-applications) for desktop captures and copying between applications.
 
 Document, Scene-object, and texture-target rows receive context menus appropriate to their higher-level responsibilities, such as document sizing, framing a 3D object, selecting it in the Scene, resizing a texture target, or saving textures.
 

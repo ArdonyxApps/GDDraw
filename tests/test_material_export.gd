@@ -379,7 +379,7 @@ func export_updates(dock, target, members: Array, objects: Array[MeshInstance3D]
 	if pending.status != "ok": return
 	check(FileAccess.get_sha256(path) == previous.material_sha256, "staging retains prior material file")
 	for channel in Export.CHANNELS:
-		check(pending.paths[channel] != previous.paths[channel] and FileAccess.get_sha256(previous.paths[channel]) == hashes[channel], "update preserves previous texture: " + str(channel))
+		check((pending.paths[channel] != previous.paths[channel] or pending.reused.has(channel)) and FileAccess.get_sha256(previous.paths[channel]) == hashes[channel], "update preserves previous texture: " + str(channel))
 	check(Export.finish(target, members, pending, {}).status == "error" and FileAccess.get_sha256(path) == previous.material_sha256, "missing imported channels preserve previous export")
 	var textures := {}
 	for channel in Export.CHANNELS: textures[channel] = ImageTexture.create_from_image(pending.images[channel])

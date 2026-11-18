@@ -58,14 +58,14 @@ func share_pending_bake() -> void:
 	var deadline := Time.get_ticks_msec() + 5000
 	while (worker._job or worker._active.is_empty()) and Time.get_ticks_msec() < deadline: await process_frame
 	var preview: Dictionary = dock._material_export_preview(target)
-	check(not preview.get("waiting", false) and preview.get("cache", {}).size() >= 6, "save can consume completed CPU maps before GPU uploads")
+	check(not preview.get("waiting", false) and preview.get("cache", {}).size() >= Source.CHANNELS.size(), "save can consume completed CPU maps before GPU uploads")
 	var prepared := Exporter.prepare_write(target, "res://shared_bake_%d/material.tres" % Time.get_ticks_usec(), [], true, preview.cache)
-	check(prepared.cached.size() == 6 and prepared.target == null, "all current channels avoid another snapshot and bake")
+	check(prepared.cached.size() == Source.CHANNELS.size() and prepared.target == null, "all current channels avoid another snapshot and bake")
 	var job := Prepare.Job.new()
 	job.start(func(task): return Exporter.write_prepared(prepared, task))
 	while job.running(): await process_frame
 	var result := job.finish()
-	check(result.status == "ok" and result.timings.cached_channels == 6, "shared revision exports without recomposition")
+	check(result.status == "ok" and result.timings.cached_channels == Source.CHANNELS.size(), "shared revision exports without recomposition")
 	Exporter.discard_pending(result)
 	dock.free()
 	await process_frame

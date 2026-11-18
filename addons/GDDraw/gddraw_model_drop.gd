@@ -3,11 +3,33 @@ extends RefCounted
 ## Resolve model resources without moving source files or editing shared meshes.
 const EXTENSIONS := ["fbx", "glb", "gltf", "obj", "dae", "blend", "tscn", "scn", "mesh", "res", "tres"]
 const GENERATE_TANGENTS := 8 # Import flag shared by FBX/glTF, unnamed in Godot 4.4.
+const BlendModel := preload("res://addons/GDDraw/gddraw_blend_model.gd")
+
+static func blend_source(data: Variant) -> String:
+	var asset = extract(data)
+	if asset is String and DirAccess.dir_exists_absolute(asset):
+		var resolved := folder_model(asset)
+		if not resolved.ok: return ""
+		asset = resolved.path
+	if asset is String and asset.get_extension().to_lower() == "blend":
+		var path := ProjectSettings.localize_path(asset)
+		if not path.begins_with("res://") or not ResourceLoader.exists(path, "PackedScene"): return path
+	return ""
+
+static func folder_model(path: String) -> Dictionary:
+	var candidates := PackedStringArray()
+	for file in DirAccess.get_files_at(path):
+		if file.get_extension().to_lower() in ["fbx", "glb", "gltf", "obj", "dae", "blend", "tscn", "scn", "mesh"]:
+			candidates.append(path.path_join(file))
+			if candidates.size() > 1: return failure("This folder contains several model files. Drop the specific model file to import.")
+	if candidates.is_empty(): return failure("This folder contains no supported model files.")
+	return {"ok": true, "path": candidates[0]}
 
 static func extract(data: Variant) -> Variant:
 	if data is Mesh or data is PackedScene: return data
 	if data is String:
 		var path: String = data.strip_edges().replace("\\", "/")
+		if DirAccess.dir_exists_absolute(path): return path
 		return path if path.get_extension().to_lower() in EXTENSIONS else null
 	if data is Array or data is PackedStringArray:
 		for item in data:
@@ -21,10 +43,16 @@ static func extract(data: Variant) -> Variant:
 	return null
 
 static func load_model(data: Variant) -> Dictionary:
+	var blend := blend_source(data)
+	if not blend.is_empty(): return BlendModel.materialize(BlendModel.read_model(blend))
 	var asset = extract(data)
 	var node: Node
 	var path := ""
 	if asset is String:
+		if DirAccess.dir_exists_absolute(asset):
+			var resolved := folder_model(asset)
+			if not resolved.ok: return resolved
+			asset = resolved.path
 		path = ProjectSettings.localize_path(asset)
 		if path.begins_with("res://") and ResourceLoader.exists(path):
 			asset = ResourceLoader.load(path)

@@ -20,7 +20,8 @@ const ALIASES := {
 	"normal": ["normal_opengl", "normal_directx", "normal_open_gl", "normal_direct_x", "nor_opengl", "nor_directx", "normal_gl", "normal_dx", "nor_gl", "nor_dx", "normalgl", "normaldx", "normal", "norm", "nrm", "nor"],
 	"ao": ["ambient_occlusion", "ambientocclusion", "occlusion", "ao"],
 	"heightmap": ["heightmap", "height", "displacement", "displace", "disp"],
-	"unsupported": [ "emission", "emissive", "specular", "spec", "glossiness", "gloss", "opacity", "alpha", "orm", "arm", "preview", "thumbnail", "render"]
+	"emission": ["emission_color", "emissive_color", "emissivecolor", "emission", "emissive", "emit"],
+	"unsupported": [ "specular", "spec", "glossiness", "gloss", "opacity", "alpha", "orm", "arm", "preview", "thumbnail", "render"]
 }
 
 static func discover(paths: PackedStringArray, job = null) -> Dictionary:
@@ -130,7 +131,7 @@ static func discover(paths: PackedStringArray, job = null) -> Dictionary:
 		if not preferred_key.is_empty() and (a.identity.key == preferred_key) != (b.identity.key == preferred_key): return a.identity.key == preferred_key
 		if a.has_detected_maps != b.has_detected_maps: return a.has_detected_maps
 		return str(a.label).naturalnocasecmp_to(str(b.label)) < 0)
-	if sets.is_empty(): return failure("No supported texture sets found. Import Albedo, Roughness, Metallic, Normal, AO, and Height from PNG, JPEG, or WebP files.")
+	if sets.is_empty(): return failure("No supported texture sets found. Import Albedo, Roughness, Metallic, Normal, AO, Height, and Emission from PNG, JPEG, or WebP files.")
 	return {"ok": true, "sets": sets}
 
 static func image_name(file: Dictionary) -> String:
@@ -285,13 +286,14 @@ static func materialize_set(decoded: Dictionary, small_previews := false) -> Dic
 		if channel in [&"roughness", &"metallic"]: material.set(channel, 1.0)
 	material.normal_enabled = material.normal_texture != null
 	material.ao_enabled = material.ao_texture != null
+	Library.Source.Emission.configure(material, material.emission_texture)
 	Library.Source.HeightMap.set_parallax(material, false)
 	material.heightmap_deep_parallax = true
 	material.heightmap_scale = Library.Source.HeightMap.DEFAULT_SCALE
 	material.heightmap_min_layers = 16
 	material.heightmap_max_layers = 32
 	material.set_meta(Library.RoughnessMap.DRAFT_INVERT, decoded.get("roughness_invert", false))
-	return {"ok": true, "material": material, "images": decoded.images, "labels": decoded.labels, "message": decoded.message}
+	return {"ok": true, "material": material, "images": decoded.images, "labels": decoded.labels, "texture_paths": decoded.get("texture_paths", {}), "set_key": decoded.get("set_key", ""), "message": decoded.message}
 
 static func load_texture(file: Dictionary) -> Dictionary:
 	var archives := {}
@@ -305,6 +307,7 @@ static func _decode_set(group: Dictionary, assignments: Dictionary, archives: Di
 	var previews := {}
 	var labels := {}
 	var messages := PackedStringArray()
+	var texture_paths := {}
 	if group.has("import_note"): messages.append(str(group.import_note))
 	if group.has("grouping_note"): messages.append(str(group.grouping_note))
 	var roughness_invert: bool = assignments.get(&"roughness", {}).get("roughness_invert", false)
@@ -323,6 +326,9 @@ static func _decode_set(group: Dictionary, assignments: Dictionary, archives: Di
 		images[channel] = loaded.image
 		previews[channel] = preview_image(loaded.image)
 		labels[channel] = assignments[channel].label
+		# Packed images retain their container path, never a fictitious disk path
+		# formed from the image name inside a .blend or ZIP.
+		texture_paths[channel] = assignments[channel].path
 	if group.get("assumed_albedo", false): messages.append("Unclassified image assigned to Albedo; review its assignment.")
 	if not group.ignored.is_empty(): messages.append("Unsupported maps left out: " + ", ".join(group.ignored) + ".")
 	if not group.unassigned.is_empty(): messages.append("Unclassified files were not assigned automatically.")
@@ -332,7 +338,7 @@ static func _decode_set(group: Dictionary, assignments: Dictionary, archives: Di
 				messages.append("No normal map assigned. Displacement will derive smooth lighting from Height; a matching normal map can add finer detail.")
 			else: messages.append(Library.Source.channel_label(channel) + (" uses a flat surface; no texture assigned." if channel in [&"normal", &"heightmap"] else " uses its constant value; no texture assigned."))
 	if job and job.cancelled(): return Library.Job.cancellation()
-	return {"ok": true, "name": group.name, "images": images, "previews": previews, "labels": labels, "message": "\n".join(messages), "roughness_invert": roughness_invert}
+	return {"ok": true, "name": group.name, "images": images, "previews": previews, "labels": labels, "texture_paths": texture_paths, "set_key": group.get("identity", {}).get("key", ""), "message": "\n".join(messages), "roughness_invert": roughness_invert}
 
 static func load_image(file: Dictionary, archives: Dictionary, height_precision := false, job = null) -> Dictionary:
 	var bytes: PackedByteArray
@@ -472,8 +478,9 @@ static func import_material(path: String) -> Dictionary:
 	var original := Library.Displacement.standard(resource)
 	if not original or original.get_script() or original.next_pass: return failure("Choose StandardMaterial3D or an unmodified GDDraw displacement material.")
 	var material := StandardMaterial3D.new()
-	var copied := ["albedo_color", "roughness", "metallic", "normal_enabled", "normal_scale", "ao_enabled", "heightmap_enabled", "heightmap_scale", "heightmap_flip_texture", "heightmap_deep_parallax", "heightmap_min_layers", "heightmap_max_layers", "uv1_scale", "uv1_offset", "texture_repeat"]
+	var copied := ["albedo_color", "roughness", "metallic", "normal_enabled", "normal_scale", "ao_enabled", "emission_enabled", "emission", "emission_energy_multiplier", "emission_operator", "emission_on_uv2", "heightmap_enabled", "heightmap_scale", "heightmap_flip_texture", "heightmap_deep_parallax", "heightmap_min_layers", "heightmap_max_layers", "uv1_scale", "uv1_offset", "texture_repeat"]
 	var labels := {}
+	if ProjectSettings.get_setting(Library.Source.Emission.PHYSICAL_UNITS, false): copied.append("emission_intensity")
 	for channel in Library.Source.CHANNELS:
 		copied.append(str(channel) + "_texture")
 		if channel in Library.Source.SCALAR_CHANNELS and channel != &"heightmap": copied.append(str(channel) + "_texture_channel")
@@ -490,7 +497,7 @@ static func import_material(path: String) -> Dictionary:
 	var validation := Library.validate_settings(material)
 	if not validation.ok: return validation
 	if original.has_meta(Library.Source.HeightMap.PARALLAX): Library.Source.HeightMap.set_parallax(material, Library.Source.HeightMap.parallax_enabled(original))
-	var message := "Imported supported material settings." if ignored.is_empty() else "Not carried over: " + ", ".join(ignored) + ". Albedo, Roughness, Metallic, Normal, AO, Height and UV placement are supported."
+	var message := "Imported supported material settings." if ignored.is_empty() else "Not carried over: " + ", ".join(ignored) + ". Albedo, Roughness, Metallic, Normal, AO, Height, Emission and UV placement are supported."
 	if resource is ShaderMaterial and resource.get_meta(Library.Displacement.VERSION, 0) < Library.Displacement.CURRENT_VERSION:
 		message += "\nCreating this material upgrades its displacement shading while retaining Amount, Midlevel and textures. The original file stays unchanged."
 	return {"ok": true, "material": material, "labels": labels, "message": message, "roughness_edit": Library.RoughnessMap.recipe(original), "height_edit": Library.Source.HeightMap.recipe(original)}

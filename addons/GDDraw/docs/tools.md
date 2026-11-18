@@ -17,11 +17,11 @@ Both color controls support alpha. Transparent colors can therefore paint, fill,
 
 ## Color and Material modes
 
-Brush, Eraser, and Paint Bucket share a **Color / Material** switch. Color edits ordinary pixel artwork. Material paints shared coverage for Albedo, Roughness, Metallic, Normal, AO, and Height from the selected library source.
+Brush, Eraser, and Paint Bucket share a **Color / Material** switch. Color edits ordinary pixel artwork. Material paints shared coverage for Albedo, Roughness, Metallic, Normal, AO, Height, and Emission from the selected library source.
 
 Selecting a material tile enables Material mode. Choosing a palette or recent color returns to Color mode and retains the material for later use. **Strength** in Material mode controls coverage as a percentage; foreground color and alpha do not tint or fade the material stroke. Use its **Albedo tint** quick adjustment where an Albedo texture is available.
 
-Changing the material's **Preview** channel only changes the inspected image. Material painting continues to affect all six channels. Shapes, Gradient, Text, and ordinary color fills retain their Color workflows. See [Materials](materials.md).
+Changing the material's **Preview** channel only changes the inspected image. Material painting continues to affect all seven channels. Shapes, Gradient, Text, and ordinary color fills retain their Color workflows. See [Materials](materials.md).
 
 ## Brush
 
@@ -169,6 +169,38 @@ Selection provides rectangular and freeform Lasso modes. A selected area can be 
 - Delete selected pixels.
 
 Selections work with layer content that extends beyond the document canvas. This allows oversized imported images to be positioned and transformed while the canvas outline remains the export boundary.
+
+### Capture a desktop region
+
+Use desktop capture to sample visible imagery for artwork, texture experiments, or decals:
+
+1. Click the **camera** beside the Selection clipboard controls, or choose **Edit > Capture Screen…**. GDDraw freezes the visible desktop across connected displays.
+2. Drag a rectangle and release to copy the region. Each monitor keeps its picture at its original position and size; selection continues across monitors with different scaling. The overlay shows the output dimensions, and its dimming, border, and instructions are excluded from the copied image.
+3. **Image copied to GDDraw clipboard** confirms the capture and shows its dimensions and **Ctrl+V** shortcut, then fades automatically. The notice does not take keyboard focus or block clicks.
+4. Use **Ctrl+V** or **Paste selection** in GDDraw, or **Fill Settings > Custom > Paste Image** to stage a repeated fill source.
+
+Capture alone does not paint, resize a canvas, or save a project file. Press **Escape**, right-click, or switch away from capture to cancel and keep both previous clipboards. A completed capture returns keyboard focus to GDDraw's canvas so you can paste immediately.
+
+For a decal image, paste into a Color/Paint layer, use the existing Lasso/Eraser controls to remove unwanted background, and save a PNG. The capture records visible color, lighting, shadows, and perspective; it does not recover a surface's original material maps, unwrap UVs, create a Godot Decal node, or make the sample seamless. Face a surface straight on for less perspective distortion.
+
+Desktop capture is available on supported Windows, macOS, and Linux X11 display servers. macOS requires screen-recording permission; unsupported display servers can use an OS snipping tool followed by GDDraw paste. Capture is limited to 64 megapixels and 16,384 pixels per image side. Different display origins and scaling are handled; a capture crossing displays uses the highest intersected pixel density, with transparent gaps between displays.
+
+### Copy images between applications
+
+Paste accepts a system clipboard image where Godot's display server supports it, or a copied image-file path. A changed external image takes priority over an older GDDraw image copy, including when using **Custom > Paste Image**. Copying/cutting canvas pixels, rendered text images, and desktop snips uses GDDraw's internal image clipboard while preserving the operating system clipboard.
+
+The clipboard workflow uses GDScript and Godot APIs. Godot 4.4 and 4.7 do not expose a system-image clipboard writer, so GDDraw cannot copy image pixels directly into other applications. Export a PNG and open it in the other application to transfer artwork. Text fields retain their normal system clipboard behavior.
+
+Canvas paste follows the document's layer state:
+
+- With only the default empty **Base**, the pasted image uses that layer.
+- In an existing document, paste creates and selects a new **Paint layer** directly above the selected layer, retaining its group. An empty layer within an existing document is preserved.
+- Move, resize, or rotate the floating image, then press **Enter** to confirm. **Escape** cancels the entire paste, including its temporary layer and any accepted canvas resize.
+- One **Undo** removes the paste, its new layer, placement changes, and any accepted **Resize & Paste** change together. Undo also works before confirmation; Redo restores the confirmed result.
+
+External images with different dimensions use the existing canvas-size choice. Choosing **Paste** keeps the canvas size; oversized pixels remain available outside its export boundary. Custom fill staging chooses the copied image as a repeated source for the Fill tool.
+
+Clipboard shortcuts follow keyboard focus: Godot's Scene tree, 3D viewport, Inspector, and text fields retain their own controls while GDDraw is open, even when the pointer is over the addon. Copying an editable layer/group from GDDraw's Layers tree uses its separate layer clipboard. See [Shortcuts](shortcuts.md) for the focus rules and bindings.
 
 ## Pan and canvas navigation
 

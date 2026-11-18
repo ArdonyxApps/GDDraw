@@ -39,7 +39,7 @@ CSG offers Box, Sphere, and Cylinder. Mesh creation offers Box, Capsule, Cylinde
 1. Choose Brush and change **Color** to **Material** in the tool options. The Materials panel opens.
 2. The library starts empty. Use **+** to create a material, then **Import…** in its dialog to choose texture files, a folder, ZIP, or a packed `.blend` file. You can also drop those sources directly onto the material list.
 3. Review the channel assignments. Use suggested matches only after checking them; duplicate maps need an explicit choice. Choose a name and **Create**.
-4. Draw on the 2D canvas. A Material layer paints Albedo, Roughness, Metallic, Normal, AO, and Height together through one coverage mask.
+4. Draw on the 2D canvas. A Material layer paints Albedo, Roughness, Metallic, Normal, AO, Height, and Emission together through one coverage mask.
 5. Double-click the material tile for quick settings. Adjust tint, scale, offset, or repeat, then **Apply**. Selecting an existing Material layer adjusts that layer; selecting a library material prepares it for upcoming strokes.
 6. Save a `.gddraw` layered project for continued editing. Choose **Export Painted Material…** in the Materials menu for textures and a Godot material.
 

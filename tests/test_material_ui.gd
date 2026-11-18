@@ -302,7 +302,7 @@ func dock_workflow() -> void:
 	check(panel.preview_mode.item_count == 1, "constant-only material offers no file channels")
 	var maps := {}
 	for channel in Source.CHANNELS:
-		maps[channel] = solid(Vector2i(8, 4), chosen_source.sample(channel, Vector2.ZERO, false), Image.FORMAT_RF if channel == &"heightmap" else (Image.FORMAT_R8 if channel in Source.SCALAR_CHANNELS else Image.FORMAT_RGBA8))
+		maps[channel] = solid(Vector2i(8, 4), chosen_source.sample(channel, Vector2.ZERO, false), Image.FORMAT_RF if channel == &"heightmap" else (Image.FORMAT_RGBAF if channel == &"emission" else (Image.FORMAT_R8 if channel in Source.SCALAR_CHANNELS else Image.FORMAT_RGBA8)))
 	chosen_source = Source.create(Color.WHITE, 1.0, 1.0, maps)
 	panel.chosen.source = chosen_source
 	panel._sphere_key = ""
@@ -316,7 +316,7 @@ func dock_workflow() -> void:
 	panel._update_preview()
 	check(panel.channel_preview.texture == channel_texture, "unchanged channel previews reuse their texture")
 	check(dock._material_channel == &"albedo" and dock._canvas.get_display_image_reference().get_data() == before, "channel inspection leaves 2D canvas unchanged")
-	check(panel.preview_mode.item_count == 7, "preview dropdown contains all six assigned texture channels")
+	check(panel.preview_mode.item_count == Source.CHANNELS.size() + 1, "preview dropdown contains every assigned texture channel")
 	for index in [4, 5, 6]:
 		panel.preview_mode.select(index)
 		panel.preview_mode.item_selected.emit(index)

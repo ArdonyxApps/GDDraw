@@ -57,11 +57,11 @@ func import_and_discovery() -> void:
 	material.roughness = 0
 	material.albedo_texture.set_image(solid(Vector2i(2, 3), Color.BLACK))
 	check(source.get_fingerprint() == frozen and source.sample(&"roughness", Vector2.ZERO, false).r > 0.2, "library edits cannot change an existing snapshot")
-	for feature in ["normal_enabled", "ao_enabled", "heightmap_enabled"]:
+	for feature in ["normal_enabled", "ao_enabled", "heightmap_enabled", "emission_enabled"]:
 		var supported := StandardMaterial3D.new()
 		supported.set(feature, true)
 		check(Library.resolve(supported).ok, "supported channel without a map uses its default: " + feature)
-	for feature in ["emission_enabled", "detail_enabled", "uv1_triplanar", "vertex_color_use_as_albedo"]:
+	for feature in ["clearcoat_enabled", "detail_enabled", "uv1_triplanar", "vertex_color_use_as_albedo"]:
 		var unsupported := StandardMaterial3D.new()
 		unsupported.set(feature, true)
 		check(not Library.resolve(unsupported).ok, "reject unsupported feature " + feature)

@@ -6,7 +6,8 @@ extends RefCounted
 ## Images replace the corresponding fallback values; they are not multiplied by
 ## them. An importer must resolve source tint, factors and selectors beforehand.
 
-const CHANNELS := [&"albedo", &"roughness", &"metallic", &"normal", &"ao", &"heightmap"]
+const CHANNELS := [&"albedo", &"roughness", &"metallic", &"normal", &"ao", &"heightmap", &"emission"]
+const Emission := preload("res://addons/GDDraw/gddraw_emission_map.gd")
 const SCALAR_CHANNELS := [&"roughness", &"metallic", &"ao", &"heightmap"]
 const NormalMap := preload("res://addons/GDDraw/gddraw_normal_map.gd")
 const HeightMap := preload("res://addons/GDDraw/gddraw_height_map.gd")
@@ -83,7 +84,8 @@ func is_loading() -> bool: return false
 func loading_error() -> String: return ""
 
 
-static func create(albedo := Color.WHITE, roughness := 1.0, metallic := 0.0, images: Dictionary = {}, ao := 1.0, displacement: Dictionary = {}, parallax := true):
+static func create(albedo := Color.WHITE, roughness := 1.0, metallic := 0.0, images: Dictionary = {}, ao := 1.0, displacement: Dictionary = {}, parallax := true, emission := Color.BLACK):
+	if not Emission.valid_color(emission): return null
 	if not preload("res://addons/GDDraw/gddraw_material_displacement.gd").valid_settings(displacement): return null
 	if not displacement.is_empty() and not images.has(&"heightmap"): return null
 	if not valid_unit(roughness) or not valid_unit(metallic) or not valid_unit(ao):
@@ -103,7 +105,9 @@ static func create(albedo := Color.WHITE, roughness := 1.0, metallic := 0.0, ima
 			return null
 		# Require explicit decoding/color conversion upstream. Do not reinterpret
 		# HDR, packed channels, alpha, or compressed material resources silently.
-		if channel not in SCALAR_CHANNELS:
+		if channel == &"emission":
+			if not Emission.valid(candidate): return null
+		elif channel not in SCALAR_CHANNELS:
 			if candidate.get_format() != Image.FORMAT_RGBA8 or candidate.detect_alpha() != Image.ALPHA_NONE:
 				return null
 		elif channel == &"heightmap":
@@ -111,7 +115,8 @@ static func create(albedo := Color.WHITE, roughness := 1.0, metallic := 0.0, ima
 		elif candidate.get_format() != Image.FORMAT_R8:
 			return null
 	var result = load("res://addons/GDDraw/gddraw_material_source.gd").new()
-	result._values = {&"albedo": albedo, &"roughness": roughness, &"metallic": metallic, &"normal": NormalMap.FLAT, &"ao": ao, &"heightmap": 1.0}
+	result._values = {&"albedo": albedo, &"roughness": roughness, &"metallic": metallic, &"normal": NormalMap.FLAT, &"ao": ao, &"heightmap": 1.0, &"emission": emission}
+	if images.has(&"emission"): result._values[&"emission"] = Color.BLACK
 	result._displacement = displacement.duplicate()
 	result._parallax = parallax
 	for channel in images:
@@ -126,6 +131,7 @@ static func _make_fingerprint(values: Dictionary, images: Dictionary, displaceme
 	var parts := PackedStringArray([JSON.stringify([albedo.r, albedo.g, albedo.b, values[&"roughness"], values[&"metallic"]])])
 	# Preserve legacy fingerprints for old three-channel sources.
 	if values[&"ao"] != 1.0: parts.append("ao=" + str(values[&"ao"]))
+	if values.get(&"emission", Color.BLACK) != Color.BLACK: parts.append("emission=" + var_to_str(values[&"emission"]))
 	if not displacement.is_empty(): parts.append("displacement=" + JSON.stringify(displacement))
 	if images.has(&"heightmap") and not parallax: parts.append("parallax=false")
 	for channel in CHANNELS:
@@ -146,6 +152,7 @@ static func channel_label(channel: StringName) -> String:
 
 func get_value(channel: StringName) -> Variant:
 	if channel == &"albedo" and _untinted: return AlbedoTint.color(_values[channel], _albedo_tint, false)
+	if channel == &"emission": return _values.get(channel, Color.BLACK)
 	return _values.get(channel)
 
 func get_displacement() -> Dictionary:
@@ -156,7 +163,7 @@ func get_parallax() -> bool:
 
 
 func is_valid() -> bool:
-	return _values.size() == CHANNELS.size()
+	return _values.size() == CHANNELS.size() or (_values.size() == CHANNELS.size() - 1 and not _values.has(&"emission"))
 
 
 static func digest(bytes: PackedByteArray) -> String:
@@ -174,7 +181,7 @@ func get_memory_size() -> int:
 	var bytes := 0
 	for channel in _images:
 		var image: Image = _images[channel]
-		bytes += image.get_width() * image.get_height() * (1 if channel in SCALAR_CHANNELS and image.get_format() != Image.FORMAT_RF else 4)
+		bytes += image.get_width() * image.get_height() * (16 if channel == &"emission" else (1 if channel in SCALAR_CHANNELS and image.get_format() != Image.FORMAT_RF else 4))
 	return bytes
 
 
@@ -200,6 +207,7 @@ func sample_region(channel: StringName, size: Vector2i, area: Rect2i, scale: Vec
 		AlbedoTint.apply(tinted, _albedo_tint, false)
 		return tinted
 	if channel == &"heightmap": return _height_region(size, area, scale, offset, repeat_texture)
+	if channel == &"emission": return _emission_region(size, area, scale, offset, repeat_texture)
 	var input: Image = _images.get(channel)
 	if not input:
 		var result := Image.create_empty(area.size.x, area.size.y, false, Image.FORMAT_RGBA8)
@@ -242,6 +250,35 @@ func sample_region(channel: StringName, size: Vector2i, area: Rect2i, scale: Vec
 		result.blit_rect(row, Rect2i(0, 0, area.size.x, 1), Vector2i(0, y))
 	return result
 
+
+func _emission_region(size: Vector2i, area: Rect2i, scale: Vector2, offset: Vector2, repeat_texture: bool) -> Image:
+	var input: Image = _images.get(&"emission")
+	var result := Image.create_empty(area.size.x, area.size.y, false, Image.FORMAT_RGBAF)
+	if not input:
+		result.fill(get_value(&"emission"))
+		return result
+	if input.get_size() == size and scale == Vector2.ONE and offset == Vector2.ZERO: return input.get_region(area)
+	var columns := PackedInt32Array()
+	for x in area.size.x:
+		var u: float = (((Vector2(area.position + Vector2i(x, 0)) + Vector2(0.5, 0.5)) / Vector2(size)) * scale + offset).x
+		if repeat_texture: u = Vector2(fposmod(u, 1.0), 0).x
+		columns.append(clampi(floori(u * input.get_width()), 0, input.get_width() - 1) * 4)
+	var previous_y := -1
+	var row: Image
+	for y in area.size.y:
+		var v: float = (((Vector2(area.position + Vector2i(0, y)) + Vector2(0.5, 0.5)) / Vector2(size)) * scale + offset).y
+		if repeat_texture: v = Vector2(0, fposmod(v, 1.0)).y
+		var source_y := clampi(floori(v * input.get_height()), 0, input.get_height() - 1)
+		if source_y != previous_y:
+			var source_pixels := input.get_region(Rect2i(0, source_y, input.get_width(), 1)).get_data().to_float32_array()
+			var pixels := PackedFloat32Array()
+			pixels.resize(area.size.x * 4)
+			for x in area.size.x:
+				for channel in 4: pixels[x * 4 + channel] = source_pixels[columns[x] + channel]
+			row = Image.create_from_data(area.size.x, 1, false, Image.FORMAT_RGBAF, pixels.to_byte_array())
+			previous_y = source_y
+		result.blit_rect(row, Rect2i(0, 0, area.size.x, 1), Vector2i(0, y))
+	return result
 
 func _height_region(size: Vector2i, area: Rect2i, scale: Vector2, offset: Vector2, repeat_texture: bool) -> Image:
 	var input: Image = _images.get(&"heightmap")
@@ -307,7 +344,7 @@ func sample(channel: StringName, uv: Vector2, repeat_texture: bool) -> Color:
 	var image: Image = _images.get(channel)
 	if not image:
 		if channel not in SCALAR_CHANNELS:
-			return _values[channel]
+			return get_value(channel)
 		var scalar: float = _values[channel]
 		return Color(scalar, scalar, scalar, 1.0)
 	var mapped := uv

@@ -28,7 +28,7 @@ static func finish_update(pending: Dictionary) -> Dictionary:
 	if not original: return Library.abort_save(pending, "The original material is no longer supported.")
 	# Retain surface flags that are outside this editor (culling, filtering,
 	# shadows, and other supported render settings). Channel values are baked.
-	var controlled := ["albedo_color", "roughness", "metallic", "normal_enabled", "normal_scale", "ao_enabled", "heightmap_enabled", "heightmap_scale", "heightmap_flip_texture", "heightmap_deep_parallax", "heightmap_min_layers", "heightmap_max_layers", "uv1_scale", "uv1_offset", "texture_repeat"]
+	var controlled := ["albedo_color", "roughness", "metallic", "normal_enabled", "normal_scale", "ao_enabled", "emission_enabled", "emission", "emission_energy_multiplier", "emission_operator", "emission_on_uv2", "emission_intensity", "heightmap_enabled", "heightmap_scale", "heightmap_flip_texture", "heightmap_deep_parallax", "heightmap_min_layers", "heightmap_max_layers", "uv1_scale", "uv1_offset", "texture_repeat"]
 	for channel in Library.Source.CHANNELS:
 		controlled.append(str(channel) + "_texture")
 		controlled.append(str(channel) + "_texture_channel")

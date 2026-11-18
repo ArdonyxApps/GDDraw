@@ -18,6 +18,10 @@ config/icon="res://icon.svg"
 
 _mcp_game_helper="*res://addons/godot_ai/runtime/game_helper.gd"
 
+[blendkit]
+
+downloads/model_format="gltf_godot"
+
 [display]
 
 window/stretch/mode="canvas_items"

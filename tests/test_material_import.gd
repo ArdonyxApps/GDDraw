@@ -56,10 +56,10 @@ func _run() -> void:
 	check(found.ok and found.sets.size() == 1, "single texture discovers only related material/resolution siblings")
 	check(Importer.discover(PackedStringArray([ProjectSettings.globalize_path(albedo)])).ok, "filesystem dialog absolute paths supported")
 	var group: Dictionary = found.sets[0]
-	check(group.name == "Copper" and group.ignored.size() == 1, "derive name and report unsupported emission map")
+	check(group.name == "Copper" and group.ignored.is_empty() and group.maps.emission.size() == 1, "derive name and recognize emission map")
 	var imported := Importer.load_set(group, assignments(group))
 	check(imported.ok and imported.material.metallic_texture != null and imported.material.roughness == 1 and imported.material.metallic == 1, "maps populate with nonzero scalar multipliers")
-	check(imported.message.contains("Emission") and imported.material.normal_enabled and imported.material.ao_enabled and Library.Source.HeightMap.has_height(imported.material) and not imported.material.heightmap_enabled, "normal, AO, height imported with parallax off while unsupported maps are visible in review")
+	check(imported.material.emission_enabled and imported.material.normal_enabled and imported.material.ao_enabled and Library.Source.HeightMap.has_height(imported.material) and not imported.material.heightmap_enabled, "normal, AO, emission and height imported with parallax off")
 	var texture_folder := folder.path_join("downloaded")
 	for suffix in ["BaseColor", "Roughness", "Metallic", "Normal", "AO", "Height"]:
 		write(texture_folder.path_join("textures/Stone_" + suffix + "_2K.png"), pixels(Color.GRAY).save_png_to_buffer())
@@ -112,7 +112,7 @@ func _run() -> void:
 	check(metal_found.ok and metal_found.sets.size() == 1, "metal material prefix and full normal suffixes remain one texture set")
 	var metal_group: Dictionary = metal_found.sets[0]
 	for channel in Library.Source.CHANNELS:
-		check(metal_group.maps[channel].size() == 1, "metal pack auto-detects one " + str(channel) + " map")
+		check(metal_group.maps[channel].size() == (0 if channel == &"emission" else 1), "metal pack detects its available " + str(channel) + " map")
 	check(metal_group.maps.ao[0].label == "metal_0084_ao_4k.png" and metal_group.maps.metallic[0].label == "metal_0084_metallic_4k.png", "AO is not mistaken for metallic")
 	check(metal_group.maps.normal[0].label == "metal_0084_normal_opengl_4k.png", "OpenGL preferred with full convention suffixes")
 	check(Importer.identify("metal_0084_normal_directx_4k.png").normal_convention == "dx", "DirectX convention recognized for manual selection and conversion")
@@ -127,7 +127,7 @@ func _run() -> void:
 	var prism := Importer.discover(PackedStringArray([prism_pack]))
 	check(prism.ok and prism.sets.size() == 1 and prism.sets[0].name == "Prismcrest Scale Hide", "channel precision suffix does not split Prismcrest into a height-only set")
 	for channel in Library.Source.CHANNELS:
-		check(prism.sets[0].maps[channel].size() == 1, "Prismcrest auto-assigns " + str(channel))
+		check(prism.sets[0].maps[channel].size() == (0 if channel == &"emission" else 1), "Prismcrest assigns its available " + str(channel))
 	var prism_key: String = Importer.identify("prismcrest_scale_hide_albedo_4K.jpg").key
 	for precision in ["8bit", "16_bit", "32-bit", "16bits"]:
 		check(Importer.identify("prismcrest_scale_hide_displacement_" + precision + "_4K.jpg").key == prism_key, "precision spelling remains in the same set: " + precision)
@@ -148,8 +148,8 @@ func _run() -> void:
 	zip(dragon_pack, dragon_files)
 	var dragon := Importer.discover(PackedStringArray([dragon_pack]))
 	check(dragon.ok and dragon.sets.size() == 1 and dragon.sets[0].name == "Dragon Scales 001", "file-manager copy suffix does not split the material")
-	check(assignments(dragon.sets[0]).size() == 3 and dragon.sets[0].maps.heightmap.size() == 1 and dragon.sets[0].maps.normal.size() == 1 and dragon.sets[0].maps.roughness.size() == 1, "Dragon pack auto-assigns its three supported maps")
-	check(dragon.sets[0].ignored.size() == 1 and dragon.sets[0].maps.albedo.is_empty() and dragon.sets[0].maps.metallic.is_empty() and dragon.sets[0].maps.ao.is_empty(), "emission remains unsupported and missing channels remain empty")
+	check(assignments(dragon.sets[0]).size() == 4 and dragon.sets[0].maps.heightmap.size() == 1 and dragon.sets[0].maps.normal.size() == 1 and dragon.sets[0].maps.roughness.size() == 1, "Dragon pack auto-assigns its four supported maps")
+	check(dragon.sets[0].ignored.is_empty() and dragon.sets[0].maps.emission.size() == 1 and dragon.sets[0].maps.albedo.is_empty() and dragon.sets[0].maps.metallic.is_empty() and dragon.sets[0].maps.ao.is_empty(), "emission is assigned while missing channels remain empty")
 	check(Importer.discover(PackedStringArray([dragon_source.path_join("Dragon_Scales_001_normal.jpg")])).sets[0].maps.heightmap.size() == 1, "single-image import finds copied sibling map without renaming it")
 	var dragon_key: String = Importer.identify("Dragon_Scales_001_normal.jpg").key
 	for suffix in [" - Copy", " - Copy (2)", "_copy_2", " (2)", "_16bit - Copy (2)"]:
@@ -172,26 +172,26 @@ func _run() -> void:
 	var scratched := Importer.discover(PackedStringArray([scratched_pack]))
 	check(scratched.ok and scratched.sets.size() == 2 and scratched.sets[0].name == "Metal Base Scratched 001", "recognized texture set is preferred over alphabetically earlier reference image")
 	for channel in Library.Source.CHANNELS:
-		check(scratched.sets[0].maps[channel].size() == 1, "scratched-metal filenames auto-assign " + str(channel))
+		check(scratched.sets[0].maps[channel].size() == (0 if channel == &"emission" else 1), "scratched-metal filenames assign available " + str(channel))
 	check(scratched.sets[1].assumed_albedo and scratched.sets[0].candidates.size() == 7, "unclassified reference image remains available without taking over the texture set")
 	var review := Editor.new()
 	root.add_child(review)
 	review._import_sets = dragon.sets
 	review._select_import_set(0)
 	for channel in Library.Source.CHANNELS:
-		check(review.import_channels[channel].selected == (1 if channel in [&"heightmap", &"normal", &"roughness"] else 0), "Dragon review defaults match the available " + str(channel) + " map")
+		check(review.import_channels[channel].selected == (1 if channel in [&"heightmap", &"normal", &"roughness", &"emission"] else 0), "Dragon review defaults match the available " + str(channel) + " map")
 	review._import_sets = dragon_duplicates.sets
 	review._select_import_set(0)
 	check(review.import_channels[&"heightmap"].selected == 0 and review.import_channels[&"normal"].selected == 1, "duplicate review leaves height unassigned while retaining the normal default")
 	review._import_sets = scratched.sets
 	review._select_import_set(0)
 	for channel in Library.Source.CHANNELS:
-		check(review.import_channels[channel].selected == 1 and review.import_channels[channel].get_selected_metadata().label.begins_with(scratched_prefix), "default review assigns matching scratched-metal " + str(channel))
+		check(review.import_channels[channel].selected == (0 if channel == &"emission" else 1), "default review assigns available scratched-metal " + str(channel))
 	review._import_sets = metal_found.sets
 	review._select_import_set(0)
 	for channel in Library.Source.CHANNELS:
 		var options: OptionButton = review.import_channels[channel]
-		check(options.item_count == 9 and options.selected == 1, "manual " + str(channel) + " dropdown lists all images once and defaults to matching map")
+		check(options.item_count == 9 and options.selected == (0 if channel == &"emission" else 1), "manual " + str(channel) + " dropdown lists all images once and defaults to an available map")
 	review.queue_free()
 	var exr_pack := folder.path_join("pebbles.zip")
 	zip(exr_pack, {"textures/pebbles_diff_1k.jpg": pixels(Color.GRAY).save_jpg_to_buffer(), "textures/pebbles_disp_1k.png": pixels(Color.GRAY).save_png_to_buffer(), "textures/pebbles_nor_gl_1k.exr": PackedByteArray([1]), "textures/pebbles_rough_1k.exr": PackedByteArray([1])})
@@ -249,7 +249,7 @@ func _run() -> void:
 	ResourceSaver.save(godot_material, native)
 	var converted := Importer.discover(PackedStringArray([native]))
 	check(converted.ok and converted.material.resource_name == "Copper native" and converted.material.uv1_scale == Vector3(2, 3, 1), "Godot import copies name and supported placement")
-	check(converted.message.contains("Emission") and converted.material.normal_enabled and converted.material.ao_enabled and godot_material.emission_enabled, "supported detail maps retained and unsupported features reported without modifying source")
+	check(converted.material.emission_enabled and converted.material.normal_enabled and converted.material.ao_enabled and godot_material.emission_enabled, "supported emission and detail maps retained without modifying source")
 	var binary := source.path_join("native.res")
 	ResourceSaver.save(godot_material, binary)
 	check(Importer.discover(PackedStringArray([binary])).ok, "binary Godot material import")
@@ -294,25 +294,65 @@ func _run() -> void:
 	await process_frame
 	editor._import_files(PackedStringArray([albedo]))
 	await wait_task(editor.task)
-	check(not editor.import_review.visible and editor.import_message.contains("Emission"), "skipped maps remain available in import feedback without interrupting automatic assignment")
-	check(editor.title_edit.text == "Copper" and editor.textures.size() == 6, "unambiguous import populates editor draft")
+	check(not editor.import_review.visible and editor.textures.has(&"emission"), "emission is assigned without interrupting automatic import")
+	check(editor.title_edit.text == "Copper" and editor.textures.size() == 7, "unambiguous import populates editor draft")
+	check_picker_folder(editor, &"roughness", source, "Choose file starts beside the imported channel")
 	# Import completion schedules the separate, debounced live-preview worker.
 	var preview_deadline := Time.get_ticks_msec() + 10000
 	while (editor._preview_ready_key != editor._preview_key() or not editor.timer.is_stopped()) and Time.get_ticks_msec() < preview_deadline:
 		await process_frame
 	check(editor.preview.pending != null and not editor.import_review.visible, "unambiguous import refreshes sphere without extra selection step")
+	check(editor.reassign_button.visible and editor.reassign_button.get_index() < editor.location.reveal.get_index() and editor.reassign_button.get_theme_constant("icon_max_width") == 18, "source reassignment button fits before the existing source buttons")
+	editor.title_edit.text = "Custom Copper"
+	editor.color.color = Color(0.8, 0.6, 0.4)
+	editor.roughness.value = 0.65
+	editor.emission_strength.value = 3
+	editor.scale_x.value = 2
+	var original_albedo: Texture2D = editor.textures[&"albedo"]
+	editor.reassign_button.pressed.emit()
+	await wait_task(editor.task)
+	check(editor.import_review.visible and editor.title_edit.text == "Custom Copper" and editor.textures[&"albedo"] == original_albedo, "reassign forces review for an unambiguous source without replacing the draft")
+	check(editor.import_channels[&"emission"].get_selected_metadata().path == source.path_join("Copper_Emission_2K.png"), "reassignment restores the selected source map")
+	editor.import_channels[&"albedo"].select(0)
+	editor.import_review.canceled.emit()
+	editor.import_review.hide()
+	check(editor.textures[&"albedo"] == original_albedo and editor.emission_strength.value == 3 and editor._reassign_settings == null, "canceling reassignment discards choices and retains authored settings")
+	editor.reassign_button.pressed.emit()
+	await wait_task(editor.task)
+	editor.import_channels[&"roughness"].select(0)
+	editor._accept_import_set()
+	await wait_task(editor.task)
+	check(not editor.textures.has(&"roughness") and editor.textures.has(&"emission"), "accepting reassignment applies the revised channel choices")
+	check(editor.title_edit.text == "Custom Copper" and editor.color.color == Color(0.8, 0.6, 0.4) and is_equal_approx(editor.roughness.value, 0.65) and editor.emission_strength.value == 3 and editor.scale_x.value == 2, "reassignment retains name, tint, scalar strength, emission and placement")
+	editor.reassign_button.pressed.emit()
+	await wait_task(editor.task)
+	check(editor.import_channels[&"roughness"].selected == 0, "reopening respects an intentionally unassigned map")
+	editor.import_review.canceled.emit()
+	editor.import_review.hide()
+	editor.reassign_button.pressed.emit()
+	editor.task.cancel()
+	await wait_task(editor.task)
+	check(not editor.import_review.visible and editor._reassign_settings == null and editor.title_edit.text == "Custom Copper", "canceling source discovery leaves the draft and closes pending review")
+	editor._import_files(PackedStringArray([albedo]))
+	await wait_task(editor.task)
 	editor._import_files(PackedStringArray([archive]))
 	await wait_task(editor.task)
 	await process_frame
 	await process_frame
 	check(editor.import_review.visible and editor.title_edit.text == "Copper", "multi-set import asks before replacing draft")
-	check(editor.import_review.size.y <= 400, "material set review keeps confirmation buttons within a compact dialog")
+	check(editor.import_review.size.y <= 440, "seven-channel review keeps confirmation buttons within a compact dialog")
 	editor.import_sets.select(2)
 	editor._select_import_set(2)
 	check(editor.import_channels[&"roughness"].item_count == 5 and editor.import_channels[&"roughness"].selected == 0, "manual fallback includes other sets without auto-assigning an unrelated map")
 	editor._accept_import_set()
 	await wait_task(editor.task)
 	check(editor.title_edit.text == "Stone" and editor.textures.size() == 1 and editor.metallic.value == 0, "choosing a new set clears stale maps and values")
+	check_picker_folder(editor, &"normal", archive.get_base_dir(), "missing channel starts beside the ZIP instead of its internal image path")
+	editor.reassign_button.pressed.emit()
+	await wait_task(editor.task)
+	check(editor.import_review.visible and editor.import_sets.selected == 2 and editor.import_channels[&"albedo"].get_selected_metadata().entry == "Stone/Stone_Albedo.png", "ZIP reassignment reopens the same material set and packed entry")
+	editor.import_review.canceled.emit()
+	editor.import_review.hide()
 	var before := editor.title_edit.text
 	editor._import_files(PackedStringArray([archive]))
 	await wait_task(editor.task)
@@ -334,11 +374,42 @@ func _run() -> void:
 	check(not DirAccess.dir_exists_absolute(folder.path_join("library/copper")), "canceling creation writes no material")
 	editor.queue_free()
 	await process_frame
+	var browser := Editor.new()
+	root.add_child(browser)
+	browser.open_new()
+	check(not browser.reassign_button.visible, "new material hides source reassignment until a source is available")
+	browser._populate_import(Importer.load_set(folder_set.sets[0], assignments(folder_set.sets[0])))
+	check_picker_folder(browser, &"normal", texture_folder.path_join("textures"), "nested folder import retains each channel's actual source directory")
+	var replacement := folder.path_join("replacement/normal.png")
+	write(replacement, pixels(Color(0.5, 0.5, 1)).save_png_to_buffer())
+	browser._set_texture(&"normal", ImageTexture.create_from_image(pixels(Color(0.5, 0.5, 1))), ProjectSettings.globalize_path(replacement))
+	check_picker_folder(browser, &"normal", replacement.get_base_dir(), "a replacement channel starts in its own filesystem directory")
+	browser.open_new()
+	browser.default_folder = folder.path_join("library")
+	check_picker_folder(browser, &"normal", browser.default_folder, "new material forgets the previous source folder")
+	browser.source_path = saved.path
+	check_picker_folder(browser, &"normal", saved.path.get_base_dir(), "constant-only material starts beside its material resource")
+	browser.import_sources = PackedStringArray([ProjectSettings.globalize_path(texture_folder)])
+	check_picker_folder(browser, &"normal", texture_folder, "a folder source is opened directly")
+	browser.import_sources = PackedStringArray([folder.path_join("deleted/missing.blend")])
+	check_picker_folder(browser, &"normal", saved.path.get_base_dir(), "missing source directory falls back to the existing material folder")
+	browser._update_locations()
+	browser.reassign_button.pressed.emit()
+	await wait_task(browser.task)
+	check(browser.notice.visible and not browser.import_review.visible and browser.source_path == saved.path and browser._reassign_settings == null, "missing reassignment source reports an error without replacing the draft")
+	browser.hide()
+	browser.queue_free()
+	await process_frame
 	# A fresh process verifies these same outputs after Godot's real PNG import.
 	write("res://material_import_fixture/latest.txt", saved.path.to_utf8_buffer())
 	print("Material import: %d assertions, %d failures" % [assertions, failures])
 	quit(0 if failures == 0 else 1)
 
+
+func check_picker_folder(editor, channel: StringName, expected: String, message: String) -> void:
+	editor.texture_labels[channel].pressed.emit()
+	check(editor.picker.visible and editor.picking == channel and Importer.Paths.path_key(editor.picker.current_dir) == Importer.Paths.path_key(expected), message)
+	editor.picker.hide()
 
 func wait_task(task) -> void:
 	var deadline := Time.get_ticks_msec() + 10000

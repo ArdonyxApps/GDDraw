@@ -25,6 +25,8 @@ static func encode(state: Dictionary, files: Dictionary) -> Dictionary:
 		"maps": {},
 	}
 	if tint != Color.WHITE: recipe["albedo_tint"] = [tint.r, tint.g, tint.b, 1.0]
+	var emission: Color = source.get_value(&"emission")
+	if emission != Color.BLACK: recipe["emission"] = [emission.r, emission.g, emission.b, 1.0]
 	if source.get_parallax() != original.get_parallax(): recipe["original_parallax"] = original.get_parallax()
 	var defaults: Dictionary = original.get_meta(Source.DEFAULTS_META, {})
 	if not defaults.is_empty():
@@ -46,6 +48,12 @@ static func encode(state: Dictionary, files: Dictionary) -> Dictionary:
 static func decode(value: Variant, reader: ZIPReader, entries: PackedStringArray, sources: Dictionary) -> Dictionary:
 	if not value is Dictionary or not value.get("source") is Dictionary: return _error("Missing material recipe.")
 	var recipe: Dictionary = value.source
+	var emission_data = recipe.get("emission", [0.0, 0.0, 0.0, 1.0])
+	if not emission_data is Array or emission_data.size() != 4: return _error("Invalid material emission.")
+	for component in emission_data:
+		if not (component is int or component is float) or not is_finite(component) or component < 0 or component > Source.Emission.MAX_VALUE: return _error("Invalid material emission.")
+	var emission := Color(emission_data[0], emission_data[1], emission_data[2], emission_data[3])
+	if not Source.Emission.valid_color(emission): return _error("Invalid material emission.")
 	var color: Variant = recipe.get("albedo")
 	if not color is Array or color.size() != 4: return _error("Invalid material albedo.")
 	for component in color:
@@ -84,11 +92,11 @@ static func decode(value: Variant, reader: ZIPReader, entries: PackedStringArray
 	if not source:
 		var maps := {}
 		for channel in recipe.maps:
-			var result := _read_image(recipe.maps[channel], reader, entries, channel in Source.SCALAR_CHANNELS, channel == &"heightmap")
+			var result := _read_image(recipe.maps[channel], reader, entries, channel in Source.SCALAR_CHANNELS, channel == &"heightmap", channel == &"emission")
 			if not result.ok: return result
 			maps[channel] = result.image
 		if not recipe.get("displacement", {}) is Dictionary: return _error("Invalid displacement settings.")
-		source = Source.create(Color(color[0], color[1], color[2], color[3]), recipe.roughness, recipe.metallic, maps, recipe.get("ao", 1.0), recipe.get("displacement", {}), recipe.get("original_parallax", recipe.get("parallax", true)))
+		source = Source.create(Color(color[0], color[1], color[2], color[3]), recipe.roughness, recipe.metallic, maps, recipe.get("ao", 1.0), recipe.get("displacement", {}), recipe.get("original_parallax", recipe.get("parallax", true)), emission)
 		if not source: return _error("Unsupported material source data.")
 		if not defaults.is_empty(): source.set_meta(Source.DEFAULTS_META, defaults)
 		sources[base_key] = source
@@ -105,6 +113,12 @@ static func decode(value: Variant, reader: ZIPReader, entries: PackedStringArray
 
 
 static func _store_image(image: Image, files: Dictionary) -> Dictionary:
+	if image.get_format() == Image.FORMAT_RGBAF:
+		var raw := image.get_data()
+		if raw.size() > MAX_IMAGE_BYTES: return _error("Emission image exceeds the archive limit.")
+		var raw_path := "materials/images/" + Source.digest(raw) + ".rgba32f"
+		files[raw_path] = raw
+		return {"ok": true, "descriptor": {"path": raw_path, "size": [image.get_width(), image.get_height()], "encoding": "rgba32f"}}
 	if image.get_format() == Image.FORMAT_RF:
 		var raw := image.get_data()
 		if raw.size() > MAX_IMAGE_BYTES: return _error("Height image exceeds the archive limit.")
@@ -118,7 +132,7 @@ static func _store_image(image: Image, files: Dictionary) -> Dictionary:
 	return {"ok": true, "descriptor": {"path": path, "size": [image.get_width(), image.get_height()]}}
 
 
-static func _read_image(value: Variant, reader: ZIPReader, entries: PackedStringArray, scalar: bool, height_precision := false) -> Dictionary:
+static func _read_image(value: Variant, reader: ZIPReader, entries: PackedStringArray, scalar: bool, height_precision := false, emission_precision := false) -> Dictionary:
 	if not value is Dictionary or not _valid_vector(value.get("size")): return _error("Invalid material image descriptor.")
 	var dimensions: Array = value.size
 	for dimension in dimensions:
@@ -128,6 +142,12 @@ static func _read_image(value: Variant, reader: ZIPReader, entries: PackedString
 	if not path.begins_with("materials/images/") or path.contains("..") or path.contains("\\") or path.contains(":") or path not in entries:
 		return _error("Missing material image or unsafe path.")
 	var bytes := reader.read_file(path)
+	if value.get("encoding", "") == "rgba32f":
+		if not emission_precision or bytes.size() > MAX_IMAGE_BYTES or bytes.size() != int(dimensions[0]) * int(dimensions[1]) * 16: return _error("Invalid float emission image size or channel.")
+		if path.get_file() != Source.digest(bytes) + ".rgba32f": return _error("Emission image checksum mismatch.")
+		var image := Image.create_from_data(int(dimensions[0]), int(dimensions[1]), false, Image.FORMAT_RGBAF, bytes)
+		if not Source.Emission.valid(image): return _error("Invalid float emission values.")
+		return {"ok": true, "image": image}
 	if value.get("encoding", "") == "rf32":
 		if not height_precision or bytes.size() > MAX_IMAGE_BYTES or bytes.size() != int(dimensions[0]) * int(dimensions[1]) * 4:
 			return _error("Invalid float height image size or channel.")

@@ -134,7 +134,7 @@ func _process(_delta: float) -> void:
 			if _active.generation != _generation:
 				_release_active()
 				return
-			# Spread GPU readbacks across frames instead of reading all six maps at once.
+			# Spread GPU readbacks across frames instead of reading all maps at once.
 			if not _channels.is_empty():
 				var channel: StringName = _channels.pop_front()
 				var texture: Texture2D = _material.get(str(channel) + "_texture")
@@ -150,6 +150,7 @@ func _process(_delta: float) -> void:
 					if channel != &"albedo": capture_material.set(str(channel) + "_texture", null)
 				capture_material.normal_enabled = false
 				capture_material.ao_enabled = false
+				capture_material.emission_enabled = false
 				capture_material.heightmap_enabled = false
 				# A partial preview has no height source to back displacement yet.
 				if capture_material.has_meta("gddraw_displacement"): capture_material.remove_meta("gddraw_displacement")
@@ -187,7 +188,7 @@ func _process(_delta: float) -> void:
 		_material = Library.Displacement.standard(resource)
 		_active["name"] = resource.resource_name if not resource.resource_name.is_empty() else _active.entry.name
 		for channel in Source.CHANNELS:
-			if channel in [&"normal", &"ao"] and not _material.get(str(channel) + "_enabled"): continue
+			if channel in [&"normal", &"ao", &"emission"] and not _material.get(str(channel) + "_enabled"): continue
 			if channel == &"heightmap" and not Source.HeightMap.has_height(_material): continue
 			if _material.get(str(channel) + "_texture"): _channels.append(channel)
 		_active["partial"] = progressive and not _active.entry.get("require_full_detail", false) and _detail_count() < 4 and _channels.any(func(channel): return channel != &"albedo")
@@ -209,7 +210,7 @@ func _process(_delta: float) -> void:
 		_material = _active.entry.prepared_material
 		_active["name"] = _active.entry.name
 		for channel in Source.CHANNELS:
-			if channel in [&"normal", &"ao"] and not _material.get(str(channel) + "_enabled"): continue
+			if channel in [&"normal", &"ao", &"emission"] and not _material.get(str(channel) + "_enabled"): continue
 			if channel == &"heightmap" and not Source.HeightMap.has_height(_material): continue
 			if _material.get(str(channel) + "_texture"): _channels.append(channel)
 		return

@@ -139,10 +139,10 @@ func precision_and_fallbacks() -> void:
 		check(result.channels.has(&"roughness"), "missing, incompatible-size or wrong-format baseline is rebuilt")
 		verify_result(target, incomplete, result, "invalid baseline")
 	result = refine(target, {}, region)
-	check(result.channels.size() == 5, "cold target still builds every detail channel")
+	check(result.channels.size() == Source.CHANNELS.size() - 1, "cold target still builds every detail channel")
 	verify_result(target, {}, result, "cold target")
 	result = refine(target, baseline, Rect2i())
-	check(result.channels.size() == 5, "unknown dirty region conservatively rebuilds all channels")
+	check(result.channels.size() == Source.CHANNELS.size() - 1, "unknown dirty region conservatively rebuilds all channels")
 	verify_result(target, baseline, result, "unknown region")
 	var job := Prepare.Job.new()
 	job.cancel()
@@ -227,7 +227,7 @@ func publication_reuses_textures() -> void:
 		for channel in Source.CHANNELS:
 			if channel != &"albedo": check(cache[channel].image.get_data() == expected[channel].get_data(), "published detail exact: " + str(channel))
 	var exported: Dictionary = dock.MaterialExport.write_textures(target, "res://refinement_export_%d/material.tres" % Time.get_ticks_usec(), [], true, dock._material_3d_channels[target.target_id])
-	check(exported.status == "ok" and exported.timings.cached_channels == 6, "export reuses the completed mixed batch")
+	check(exported.status == "ok" and exported.timings.cached_channels == Source.CHANNELS.size(), "export reuses the completed mixed batch")
 	var exact: Dictionary = target.composite_channels()
 	for channel in Source.CHANNELS:
 		check(exported.images[channel].get_data() == exact[channel].get_data(), "export retains exact " + str(channel))

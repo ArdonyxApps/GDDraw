@@ -204,8 +204,8 @@ static func prepare_write(target, destination: String, members: Array, export_on
 	for channel in CHANNELS:
 		var current: bool = cache_matches and (channel == &"albedo" or not preview_cache.get("deferred", false))
 		var image: Image = preview_cache.get(channel, {}).get("image") if current else null
-		var format := Image.FORMAT_RF if channel == &"heightmap" else (Image.FORMAT_R8 if channel in [&"roughness", &"metallic", &"ao"] else Image.FORMAT_RGBA8)
-		if image and image.get_size() == target.size and image.get_format() == format and not image.has_mipmaps(): cached[channel] = image.duplicate()
+		var format := Image.FORMAT_RF if channel == &"heightmap" else (Image.FORMAT_RGBAF if channel == &"emission" else (Image.FORMAT_R8 if channel in [&"roughness", &"metallic", &"ao"] else Image.FORMAT_RGBA8))
+		if image and image.get_size() in [target.size, Vector2i.ONE] and image.get_format() == format and not image.has_mipmaps(): cached[channel] = image.duplicate()
 	var snapshot = preload("res://addons/GDDraw/gddraw_material_paint_prepare.gd").snapshot(target, false, true) if cached.size() < CHANNELS.size() else null
 	return {"status": "ok", "target": snapshot, "size": target.size, "cached": cached, "paths": paths, "previous": previous, "updating": updating, "expected_hash": expected_hash, "content_key": content_key(target), "timings": timings}
 
@@ -229,7 +229,7 @@ static func write_prepared(prepared: Dictionary, job = null) -> Dictionary:
 			return failure("Material export cancelled.")
 		var stage := Time.get_ticks_usec()
 		var image: Image
-		var format := Image.FORMAT_RF if channel == &"heightmap" else (Image.FORMAT_R8 if channel in [&"roughness", &"metallic", &"ao"] else Image.FORMAT_RGBA8)
+		var format := Image.FORMAT_RF if channel == &"heightmap" else (Image.FORMAT_RGBAF if channel == &"emission" else (Image.FORMAT_R8 if channel in [&"roughness", &"metallic", &"ao"] else Image.FORMAT_RGBA8))
 		if prepared.cached.has(channel):
 			image = prepared.cached[channel]
 			timings.cached_channels += 1
@@ -239,6 +239,10 @@ static func write_prepared(prepared: Dictionary, job = null) -> Dictionary:
 			_cleanup(written)
 			return failure("Could not bake " + str(channel) + ".")
 		if image.get_format() != format: image.convert(format)
+		if image.get_size() == Vector2i.ONE and prepared.size != Vector2i.ONE:
+			var expanded := Image.create_empty(prepared.size.x, prepared.size.y, false, format)
+			expanded.fill(image.get_pixel(0, 0))
+			image = expanded
 		images[channel] = image
 		timings.prepare_ms += (Time.get_ticks_usec() - stage) / 1000.0
 		stage = Time.get_ticks_usec()
@@ -389,6 +393,7 @@ static func make_material(textures: Dictionary, source: StandardMaterial3D) -> S
 	material.normal_scale = 1.0
 	material.ao_texture = textures.get(&"ao")
 	material.ao_enabled = material.ao_texture != null
+	preload("res://addons/GDDraw/gddraw_emission_map.gd").configure(material, textures.get(&"emission"))
 	Displacement.HeightMap.configure(material, textures.get(&"heightmap"), Displacement.HeightMap.parallax_enabled(source))
 	material.ao_texture_channel = BaseMaterial3D.TEXTURE_CHANNEL_RED
 	material.roughness = 1.0
@@ -525,6 +530,7 @@ static func is_dirty(target, members: Array) -> bool:
 		if not material or material.resource_path != str(record.get("paths", {}).get("material", "")) or material.get_meta("gddraw_material_content_key", "") != record.content_key: return true
 		material = Displacement.standard(material)
 		if not material is StandardMaterial3D or material.albedo_color != Color.WHITE or material.roughness != 1.0 or material.metallic != 1.0 or not material.roughness_texture or not material.metallic_texture: return true
+		if not material.emission_enabled or not material.emission_texture or material.emission != Color.WHITE or material.emission_energy_multiplier != 1.0 or material.emission_operator != BaseMaterial3D.EMISSION_OP_MULTIPLY or material.emission_on_uv2: return true
 		var expected_normal := displacement_settings(target).is_empty() or preload("res://addons/GDDraw/gddraw_normal_map.gd").has_maps(target.nodes)
 		if material.normal_enabled != expected_normal or not material.normal_texture or material.normal_scale != 1.0 or not material.ao_enabled or not material.ao_texture: return true
 		if material.heightmap_enabled != (parallax_enabled(target) and not displacement_disabled(target)) or not material.heightmap_texture or material.heightmap_scale != 16.0 or material.heightmap_flip_texture or not material.heightmap_deep_parallax: return true

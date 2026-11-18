@@ -7,6 +7,12 @@ uniform sampler2D metallic_map : hint_default_white, filter_linear_mipmap, repea
 uniform sampler2D normal_map : hint_normal, filter_linear_mipmap, repeat_enable;
 uniform sampler2D ao_map : hint_default_white, filter_linear_mipmap, repeat_enable;
 uniform sampler2D height_map : hint_default_white, filter_linear, repeat_enable;
+uniform sampler2D emission_map : source_color, hint_default_black, filter_linear_mipmap, repeat_enable;
+uniform vec4 emission_color : source_color = vec4(0.0, 0.0, 0.0, 1.0);
+uniform float emission_strength = 1.0;
+uniform int emission_operator = 1;
+uniform bool use_emission = false;
+uniform bool has_emission_map = false;
 uniform vec4 albedo_color : source_color = vec4(1.0);
 uniform float roughness_value = 1.0;
 uniform float metallic_value = 0.0;
@@ -104,6 +110,11 @@ vec3 height_normal(vec3 base_normal, vec2 uv) {
 }
 
 void fragment() {
+	if (use_emission) {
+		vec3 map = has_emission_map ? read_map(emission_map, UV).rgb : vec3(0.0);
+		vec3 radiance = emission_operator == 0 ? emission_color.rgb + map : emission_color.rgb * map;
+		EMISSION = radiance * emission_strength;
+	}
 	ALBEDO = read_map(albedo_map, UV).rgb * albedo_color.rgb;
 	ROUGHNESS = dot(read_map(roughness_map, UV), roughness_channel) * roughness_value;
 	METALLIC = dot(read_map(metallic_map, UV), metallic_channel) * metallic_value;

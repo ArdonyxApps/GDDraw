@@ -38,6 +38,8 @@ Starts a 3D session from selected Scene nodes and creates Godot nodes from the c
 
 Opens the searchable documentation reader, update checks, and About information. Shortcuts and Known Limitations are pages in the reader's left navigation.
 
+The documentation sidebar has expandable pages and subsections. Click a page name for its overview, or expand its arrow and choose a topic to jump to that heading. **Tools** includes individual tools and nested Selection topics such as desktop capture and the image clipboard. Filtering reveals matching subsection titles and their ancestors; clearing it restores your collapsed branches. Back/Forward retain section destinations, and the breadcrumb shows the full topic path.
+
 ## Tool options bar
 
 The row below the menus changes with the selected tool. Shared foreground and background colors remain available for tools that use color. Numeric fields display their unit, such as `px`, `%`, or degrees.

@@ -16,7 +16,7 @@ The pieces may use mirrored or shared UV coordinates, or several material slots 
 
 ## A 3D object cannot be imported
 
-Verify that it has supported triangle geometry, usable UV1 coordinates, and a compatible material. GDDraw 0.5.0 paints Color artwork or six-channel Material coverage on supported opaque `StandardMaterial3D` and unmodified GDDraw displacement materials. Arbitrary shaders and unsupported surface effects are rejected with a reason; see [Known Limitations](known-limitations.md).
+Verify that it has supported triangle geometry, usable UV1 coordinates, and a compatible material. GDDraw 0.5.0 paints Color artwork or seven-channel Material coverage, including Emission, on supported opaque `StandardMaterial3D` and unmodified GDDraw displacement materials. Arbitrary shaders and unsupported surface effects are rejected with a reason; see [Known Limitations](known-limitations.md).
 
 For an external model drop, FBX, GLB, and glTF are supported directly. Import other formats through Godot's FileSystem first. Keep external texture/buffer dependencies beside the model, and make sure a Godot scene is open for the new instance.
 
@@ -34,7 +34,7 @@ GDDraw ships no sample materials. Use **+** to create/import one, or drag a supp
 
 ## Import found only one map or split a texture set
 
-Review **Material / resolution** first: a pack can contain separate sets. Channel names such as Albedo/BaseColor, Roughness/Smoothness, Metallic, Normal, AO, and Height/Displacement are recognized. Precision and file-copy suffixes are ignored for grouping, while material numbers, folders, and resolutions stay separate.
+Review **Material / resolution** first: a pack can contain separate sets. Channel names such as Albedo/BaseColor, Roughness/Smoothness, Metallic, Normal, AO, Height/Displacement, and Emission/Emissive are recognized. Precision and file-copy suffixes are ignored for grouping, while material numbers, folders, and resolutions stay separate.
 
 If the review says **Additional matching maps found**, inspect the suggested dropdown entries and their tooltips. **Use Suggested Maps** fills empty channels with one candidate; multiple candidates still require a dropdown choice. You can manually choose any supported image from the import selection. Originals are not renamed.
 
@@ -51,6 +51,14 @@ A library selection prepares the next stroke. To retain an existing Material lay
 ## Albedo tint is unavailable
 
 Quick tint requires an assigned Albedo texture. For a constant-only material, change its Albedo color in **Edit Material…**, using a copy where required. Tint multiplies existing color; it cannot lighten a dark map beyond its original color. The quick-preview tile updates after **Apply**, while the library file stays intact.
+
+## Emission is missing or has no glow
+
+In **Edit Material > Channels > Emission**, check the map or choose a non-black color, then use a strength above zero. **Tint** multiplies the map by the selected color, so black tint suppresses it; **Add** adds color to the map. Inspect the **Material** sphere or choose **Emission** in **Preview** when a map is assigned. The 2D canvas displays Albedo, and constant-only emission is inspected in the Material view.
+
+A self-lit surface does not automatically enable bloom/glow or create a light node. The final scene's renderer, environment, and lighting settings control those effects. Material painting also replaces emission wherever a non-emissive material covers it; erase that Material layer's coverage to reveal the emissive material below.
+
+Ordinary PNG saves contain Albedo only. Use **Save Layered Project** to retain editable emission, or **Export Painted Material…** to write its RGB EXR texture and Godot material with HDR brightness retained. UV2 emission and unsupported Blender emission node graphs remain unsupported; inspect import notes. See [Materials](materials.md) and [Saving and Files](saving-and-files.md).
 
 ## Height produces ridges even with displacement disabled
 

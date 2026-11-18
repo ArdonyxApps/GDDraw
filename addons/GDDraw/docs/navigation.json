@@ -15,11 +15,11 @@
     {
       "title": "Drawing and Editing",
       "pages": [
-        {"title": "Tools", "path": "tools.md", "description": "Complete reference for every drawing and editing tool."},
+        {"title": "Tools", "path": "tools.md", "description": "Drawing and editing tools, desktop capture, image clipboard, selections, and navigation."},
         {"title": "Gradients", "path": "gradients.md", "description": "Linear and radial gradients, transparent fades, selections, and layer behavior."},
         {"title": "Layers", "path": "layers.md", "description": "Editable tool layers, multi-selection, bulk actions, and nested groups."},
         {"title": "Palettes", "path": "palettes.md", "description": "Create and edit palettes, import colors, and save or export HEX files."},
-        {"title": "Materials", "path": "materials.md", "description": "Import, paint, adjust, and export six-channel materials in 2D and 3D, with displacement and model preparation."},
+        {"title": "Materials", "path": "materials.md", "description": "Import, paint, adjust, and export seven-channel materials in 2D and 3D, including Emission, displacement and model preparation."},
         {"title": "2D Drawing", "path": "2d-drawing.md", "description": "Canvas navigation, image operations, selections, and layered 2D workflows."}
       ]
     },

@@ -101,7 +101,7 @@ func setup() -> void:
 	preview_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	preview_header.add_child(preview_label)
 	preview_channel = OptionButton.new()
-	for channel in ["Albedo", "Roughness", "Metallic", "Normal", "AO", "Height"]: preview_channel.add_item(channel)
+	for channel in MaterialPayload.Source.CHANNELS: preview_channel.add_item(MaterialPayload.Source.channel_label(channel))
 	preview_channel.item_selected.connect(func(_index: int): _refresh_preview())
 	preview_header.add_child(preview_channel)
 	compare_mode = OptionButton.new()

@@ -1,6 +1,6 @@
 @tool
 extends RefCounted
-## Read packed images only. Never executes scripts, resolves linked libraries,
+## Shared bounded Blend decoding and packed-image recovery. Never executes scripts, resolves linked libraries,
 ## evaluates shaders, or writes into the source directory.
 ## Format references: Blender BLO_core_blend_header.hh, BLO_core_bhead.hh,
 ## DNA_image_types.h / DNA_packedFile_types.h, and the Zstandard frame spec.
@@ -17,15 +17,19 @@ var addresses := {}
 var error := ""
 
 static func read(path: String, job = null) -> Dictionary:
-	var input := FileAccess.open(path, FileAccess.READ)
-	if not input or input.get_length() > MAX_INPUT: return failure("Blend file is unreadable or exceeds 256 MiB.")
 	var reader := new()
+	if not reader.load_file(path, job): return failure(reader.error)
+	return reader._images(path, job)
+
+func load_file(path: String, job = null) -> bool:
+	var input := FileAccess.open(path, FileAccess.READ)
+	if job and job.cancelled(): return _fail("Import cancelled.")
+	if not input or input.get_length() > MAX_INPUT: return _fail("Blend file is unreadable or exceeds 256 MiB.")
 	var bytes := input.get_buffer(input.get_length())
 	input.close()
-	reader.data = reader._expand(bytes, job)
-	if not reader.error.is_empty(): return failure(reader.error)
-	if not reader._index(job): return failure(reader.error)
-	return reader._images(path, job)
+	data = _expand(bytes, job)
+	if not error.is_empty(): return false
+	return _index(job)
 
 static func failure(message: String) -> Dictionary:
 	return {"ok": false, "message": message}
@@ -46,7 +50,7 @@ func _expand(bytes: PackedByteArray, job) -> PackedByteArray:
 	var cursor := 0
 	var frames := 0
 	while cursor < bytes.size():
-		if job and not job.report("Reading packed Blender textures", float(cursor) / maxi(1, bytes.size())):
+		if job and not job.report("Reading Blender data", float(cursor) / maxi(1, bytes.size())):
 			_fail("Import cancelled.")
 			return PackedByteArray()
 		frames += 1
@@ -118,7 +122,7 @@ func _index(job) -> bool:
 		if code == "ENDB":
 			ended = true
 			break
-		var block := {"offset": cursor, "length": length, "schema": schema, "count": count}
+		var block := {"offset": cursor, "length": length, "schema": schema, "count": count, "address": address, "code": code}
 		blocks.append(block)
 		# Some Blender raw blocks can share addresses in different owners. Never
 		# guess in that case; a packed image must have an unambiguous reference.
@@ -187,7 +191,7 @@ func _read_dna(dna: PackedByteArray, job) -> bool:
 				var amount := int(dimension.get_string(1))
 				if amount > MAX_OUTPUT or size > MAX_OUTPUT / maxi(1, amount): return _fail("Excessive Blend array size.")
 				size *= amount
-			structure.fields[name.trim_prefix("*").get_slice("[", 0)] = {"offset": offset, "size": size}
+			structure.fields[name.trim_prefix("*").get_slice("[", 0)] = {"offset": offset, "size": size, "type": types[field_type], "pointer": name.contains("*")}
 			offset += size
 		structure["valid_layout"] = offset == lengths[type]
 		structures.append(structure)
@@ -212,6 +216,34 @@ func _text(block: Dictionary, name: String) -> String:
 	if end < offset or end >= offset + size: return ""
 	return data.slice(offset, end).get_string_from_utf8().replace("\\", "/")
 
+func packed_image_file(block: Dictionary, path: String, index := 0, depth := 0) -> Dictionary:
+	if depth > 1: return failure("Invalid packed-image list in Blend file.")
+	var packed_offset := _field(block, "packedfile", pointer_size)
+	if packed_offset < 0: return failure("Image has no packed-file field.")
+	var packed_address := _pointer(packed_offset)
+	if packed_address == 0:
+		# Modern Images own an ImagePackedFile list; each record points to a PackedFile.
+		var list_offset := _field(block, "packedfiles", pointer_size * 2)
+		var first: Dictionary = addresses.get(_pointer(list_offset), {}) if list_offset >= 0 else {}
+		if not first.is_empty():
+			if first.schema < 0 or first.schema >= structures.size() or structures[first.schema].name != "ImagePackedFile": return failure("Invalid packed-image list in Blend file.")
+			var next_offset := _field(first, "next", pointer_size)
+			if next_offset >= 0 and _pointer(next_offset) != 0: return failure("Image sequences and tiled packed images are not supported.")
+			return packed_image_file(first, path, index, depth + 1)
+		return failure("Image is not packed; external textures are not read automatically.")
+	var packed: Dictionary = addresses.get(packed_address, {})
+	if packed.is_empty() or packed.schema < 0 or packed.schema >= structures.size() or structures[packed.schema].name != "PackedFile": return failure("Invalid packed-image reference in Blend file.")
+	var size_offset := _field(packed, "size", 4)
+	var data_offset := _field(packed, "data", pointer_size)
+	if size_offset < 0 or data_offset < 0: return failure("Could not resolve a packed image in this Blend file.")
+	var size := data.decode_s32(size_offset)
+	var payload: Dictionary = addresses.get(_pointer(data_offset), {})
+	if size <= 0 or size > MAX_IMAGE or payload.is_empty() or size > payload.length: return failure("Packed Blend image is damaged or exceeds 64 MiB.")
+	var label := _text(block, "filepath")
+	if label.is_empty(): label = _text(block, "name")
+	if label.is_empty(): label = "Image_%d" % index
+	return {"ok": true, "file": {"path": path, "label": label.get_file(), "blend_image": label, "bytes": data.slice(payload.offset, payload.offset + size)}, "packed_address": packed_address}
+
 func _images(path: String, job) -> Dictionary:
 	var files: Array[Dictionary] = []
 	var seen := {}
@@ -219,26 +251,16 @@ func _images(path: String, job) -> Dictionary:
 	for block in blocks:
 		if job and job.cancelled(): return failure("Import cancelled.")
 		if block.schema < 0 or block.schema >= structures.size(): continue
-		var structure: Dictionary = structures[block.schema]
-		if structure.name not in ["ImagePackedFile", "Image"]: continue
+		if structures[block.schema].name not in ["ImagePackedFile", "Image"]: continue
 		var packed_offset := _field(block, "packedfile", pointer_size)
 		if packed_offset < 0: continue
 		var packed_address := _pointer(packed_offset)
 		if packed_address == 0 or seen.has(packed_address): continue
-		var packed: Dictionary = addresses.get(packed_address, {})
-		if packed.is_empty() or packed.schema < 0 or packed.schema >= structures.size() or structures[packed.schema].name != "PackedFile": return failure("Invalid packed-image reference in Blend file.")
-		var size_offset := _field(packed, "size", 4)
-		var data_offset := _field(packed, "data", pointer_size)
-		if size_offset < 0 or data_offset < 0: return failure("Could not resolve a packed image in this Blend file.")
-		var size := data.decode_s32(size_offset)
-		var payload: Dictionary = addresses.get(_pointer(data_offset), {})
-		if size <= 0 or size > MAX_IMAGE or payload.is_empty() or size > payload.length: return failure("Packed Blend image is damaged or exceeds 64 MiB.")
-		total_bytes += size
+		var recovered := packed_image_file(block, path, files.size())
+		if not recovered.ok: return recovered
+		total_bytes += recovered.file.bytes.size()
 		if total_bytes > MAX_OUTPUT: return failure("Packed Blend images exceed 512 MiB in total.")
-		var label := _text(block, "filepath")
-		if label.is_empty(): label = _text(block, "name")
-		if label.is_empty(): label = "Image_%d" % files.size()
-		files.append({"path": path, "label": label.get_file(), "blend_image": label, "bytes": data.slice(payload.offset, payload.offset + size)})
+		files.append(recovered.file)
 		seen[packed_address] = true
 		if files.size() > MAX_IMAGES: return failure("Blend file contains more than 512 packed images.")
 	if files.is_empty(): return failure("No packed image textures found. This material may be procedural or reference external images. Export or bake its texture maps before importing.")

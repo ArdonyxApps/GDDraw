@@ -17,7 +17,12 @@ func verify_channels(dock, label: String) -> void:
 	var expected: Dictionary = target.composite_channels()
 	var actual: Dictionary = dock._material_surface_channels(target)
 	for name in Source.CHANNELS:
-		check(actual[name].image.get_data() == expected[name].get_data(), label + ": " + str(name))
+		var pixels: Image = actual[name].image
+		if pixels.get_size() == Vector2i.ONE and expected[name].get_size() != Vector2i.ONE:
+			var expanded := Image.create_empty(expected[name].get_width(), expected[name].get_height(), false, pixels.get_format())
+			expanded.fill(pixels.get_pixel(0, 0))
+			pixels = expanded
+		check(pixels.get_data() == expected[name].get_data(), label + ": " + str(name))
 
 func mixed_document(side: int) -> void:
 	var source := MeshInstance3D.new()

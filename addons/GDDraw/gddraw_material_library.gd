@@ -59,6 +59,7 @@ static func material_from_choice(choice: Dictionary) -> StandardMaterial3D:
 		if channel in [&"roughness", &"metallic"]: material.set(channel, 1.0 if image else source.get_value(channel))
 	material.normal_enabled = material.normal_texture != null
 	material.ao_enabled = material.ao_texture != null
+	Source.Emission.configure(material, material.emission_texture, source.get_value(&"emission"))
 	Source.HeightMap.configure(material, material.heightmap_texture, source.get_parallax())
 	var scale: Vector2 = choice.get("scale", Vector2.ONE)
 	var offset: Vector2 = choice.get("offset", Vector2.ZERO)
@@ -205,12 +206,19 @@ static func validate_settings(material: Resource) -> Dictionary:
 	if material.get_script() or material.next_pass: return _error("Scripted and multipass materials are unsupported.")
 	if material.transparency != BaseMaterial3D.TRANSPARENCY_DISABLED or material.blend_mode != BaseMaterial3D.BLEND_MODE_MIX:
 		return _error("Use an opaque material with Mix blending.")
-	for feature in ["emission_enabled", "detail_enabled", "clearcoat_enabled", "anisotropy_enabled", "subsurf_scatter_enabled", "subsurf_scatter_transmittance_enabled", "backlight_enabled", "refraction_enabled", "rim_enabled", "uv1_triplanar", "uv2_triplanar", "albedo_texture_force_srgb", "albedo_texture_msdf", "vertex_color_use_as_albedo", "proximity_fade_enabled", "grow_enabled"]:
+	for feature in ["detail_enabled", "clearcoat_enabled", "anisotropy_enabled", "subsurf_scatter_enabled", "subsurf_scatter_transmittance_enabled", "backlight_enabled", "refraction_enabled", "rim_enabled", "uv1_triplanar", "uv2_triplanar", "albedo_texture_force_srgb", "albedo_texture_msdf", "vertex_color_use_as_albedo", "proximity_fade_enabled", "grow_enabled"]:
 		if material.get(feature) == true: return _error("Unsupported setting: " + feature.replace("_", " ") + ".")
 	if material.shading_mode != BaseMaterial3D.SHADING_MODE_PER_PIXEL or material.billboard_mode != BaseMaterial3D.BILLBOARD_DISABLED:
 		return _error("Use per-pixel shading without billboarding.")
 	if not is_equal_approx(material.metallic_specular, 0.5): return _error("Custom specular strength is unsupported.")
 	if material.normal_enabled and not Source.valid_unit(material.normal_scale): return _error("Use normal strength between 0 and 1 for material painting.")
+	if material.emission_enabled:
+		var emission_color: Color = material.emission
+		emission_color.a = 1.0
+		if material.emission_on_uv2: return _error("Emission painting requires UV1. UV2 emission is unsupported.")
+		if ProjectSettings.get_setting(Source.Emission.PHYSICAL_UNITS, false) and (not is_finite(material.emission_intensity) or material.emission_intensity < 0): return _error("Emission intensity must be finite and non-negative.")
+		if not Source.Emission.valid_color(emission_color) or not is_finite(material.emission_energy_multiplier) or material.emission_energy_multiplier < 0 or material.emission_energy_multiplier > Source.Emission.MAX_STRENGTH:
+			return _error("Use a finite emission color and strength between 0 and 64.")
 	if material.ao_enabled and (material.ao_on_uv2 or not is_zero_approx(material.ao_light_affect)):
 		return _error("AO painting requires UV1 and the default ambient-only lighting effect.")
 	if Source.HeightMap.has_height(material):
@@ -234,7 +242,7 @@ static func capture(material: Resource, image_overrides: Dictionary = {}) -> Dic
 	settings["parallax"] = Source.HeightMap.parallax_enabled(material)
 	var images := {}
 	for channel in Source.CHANNELS:
-		if channel in [&"normal", &"ao"] and not material.get(str(channel) + "_enabled"): continue
+		if channel in [&"normal", &"ao", &"emission"] and not material.get(str(channel) + "_enabled"): continue
 		if channel == &"heightmap" and not Source.HeightMap.has_height(material): continue
 		var texture: Texture2D = material.get(str(channel) + "_texture")
 		if not texture: continue
@@ -245,6 +253,7 @@ static func capture(material: Resource, image_overrides: Dictionary = {}) -> Dic
 	var selectors := {}
 	for channel in [&"roughness", &"metallic", &"ao"]: selectors[channel] = material.get(str(channel) + "_texture_channel")
 	settings.merge({"images": images, "albedo": material.albedo_color, "roughness": material.roughness, "metallic": material.metallic, "normal_scale": material.normal_scale, "height_scale": material.heightmap_scale, "height_invert": material.heightmap_flip_texture, "selectors": selectors})
+	settings.merge({"emission": material.emission if material.emission_enabled else Color.BLACK, "emission_strength": Source.Emission.normalized_strength(material) if material.emission_enabled else 0.0, "emission_operator": material.emission_operator})
 	return settings
 
 ## Pure CPU work on owned image copies. Safe to run without touching the scene tree.
@@ -268,6 +277,9 @@ static func resolve_draft(draft: Dictionary, job = null) -> Dictionary:
 	var roughness_edit := {}
 	var height_edit := {}
 	var tint: Color = draft.albedo
+	var emission_seed := Source.Emission.prepare(null, draft.get("emission", Color.BLACK), draft.get("emission_strength", 1.0), draft.get("emission_operator", BaseMaterial3D.EMISSION_OP_MULTIPLY), job)
+	if not emission_seed: return _error("Invalid emission color or strength; use finite values and strength between 0 and 64.")
+	var emission := emission_seed.get_pixel(0, 0)
 	if not Source.valid_unit(tint.r) or not Source.valid_unit(tint.g) or not Source.valid_unit(tint.b): return _error("HDR albedo is unsupported.")
 	tint.a = 1.0
 	for channel in draft.images:
@@ -293,6 +305,15 @@ static func resolve_draft(draft: Dictionary, job = null) -> Dictionary:
 				height_edit = {"image": input.duplicate(), "depth": float(draft.height_scale), "invert": bool(draft.height_invert), "label": str(draft.get("height_label", "Height input"))}
 			maps[channel] = Source.HeightMap.prepare(input, draft.height_scale, draft.height_invert)
 			timings[str(channel) + "_ms"] = (Time.get_ticks_usec() - started) / 1000.0
+			continue
+		if channel == &"emission":
+			if input.get_width() > Source.MAX_DIMENSION or input.get_height() > Source.MAX_DIMENSION: return _error("Emission texture is too large.")
+			var emission_size := requested if requested != Vector2i.ZERO else fitted_size(input.get_size(), maximum)
+			if emission_size != input.get_size(): input.resize(emission_size.x, emission_size.y, Image.INTERPOLATE_TRILINEAR)
+			maps[channel] = Source.Emission.prepare(input, draft.get("emission", Color.BLACK), draft.get("emission_strength", 1.0), draft.get("emission_operator", BaseMaterial3D.EMISSION_OP_MULTIPLY), job)
+			if job and job.cancelled(): return Job.cancellation()
+			if not maps[channel]: return _error("Emission pixels must be finite, non-negative, and within the supported HDR range.")
+			timings["emission_ms"] = (Time.get_ticks_usec() - started) / 1000.0
 			continue
 		if input.get_format() not in [Image.FORMAT_R8, Image.FORMAT_RG8, Image.FORMAT_RGB8, Image.FORMAT_RGBA8, Image.FORMAT_L8, Image.FORMAT_LA8]: return _error("HDR texture formats are unsupported.")
 		if input.get_width() > Source.MAX_DIMENSION or input.get_height() > Source.MAX_DIMENSION: return _error("A source texture is too large.")
@@ -335,7 +356,7 @@ static func resolve_draft(draft: Dictionary, job = null) -> Dictionary:
 		maps[channel] = Image.create_from_data(input.get_width(), input.get_height(), false, Image.FORMAT_R8, output)
 		timings[str(channel) + "_ms"] = (Time.get_ticks_usec() - started) / 1000.0
 	var source_started := Time.get_ticks_usec()
-	var source = Source.create(tint, draft.roughness, draft.metallic, maps, 1.0, draft.get("displacement", {}), draft.get("parallax", true))
+	var source = Source.create(tint, draft.roughness, draft.metallic, maps, 1.0, draft.get("displacement", {}), draft.get("parallax", true), emission)
 	timings["source_ms"] = (Time.get_ticks_usec() - source_started) / 1000.0
 	if not source: return _error("Invalid material values.")
 	if job and job.cancelled(): return Job.cancellation()

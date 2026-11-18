@@ -31,6 +31,7 @@ static func composite_region(nodes: Array, size: Vector2i, region: Rect2i, defau
 	output.metallic.fill(Color(float(defaults.get(&"metallic", 0.0)), 0, 0, 1))
 	output.ao.fill(Color(float(defaults.get(&"ao", 1.0)), 0, 0, 1))
 	output.normal.fill(Source.NormalMap.FLAT)
+	output.emission.fill(Color.BLACK)
 	output.heightmap.fill(Color(float(defaults.get(&"heightmap", 1.0)), 0, 0, 1))
 	_composite_nodes(output, nodes, size, region)
 	# Scalar alpha is only an internal group-contribution weight. It is never
@@ -67,7 +68,7 @@ static func _valid_nodes(nodes: Array, depth: int) -> bool:
 static func _buffers(size: Vector2i) -> Dictionary:
 	var result := {}
 	for channel in CHANNELS:
-		var image := Image.create_empty(size.x, size.y, false, Image.FORMAT_RGBAF if channel == &"heightmap" else Image.FORMAT_RGBA8)
+		var image := Image.create_empty(size.x, size.y, false, Image.FORMAT_RGBAF if channel in [&"heightmap", &"emission"] else Image.FORMAT_RGBA8)
 		image.fill(Color.TRANSPARENT)
 		result[channel] = image
 	return result
@@ -112,6 +113,11 @@ static func _render_material(layer: MaterialLayer, size: Vector2i, area: Rect2i,
 	var coverage := layer.get_coverage_region(area).get_data()
 	var source := layer.get_source()
 	for channel in channels:
+		if channel == &"emission":
+			var emission := source.sample_region(channel, size, area, layer.uv_scale, layer.uv_offset, layer.repeat_texture)
+			Source.HeightMap.apply_coverage(emission, coverage)
+			result[channel] = emission
+			continue
 		if channel == &"heightmap":
 			var height := source.sample_region(channel, size, area, layer.uv_scale, layer.uv_offset, layer.repeat_texture)
 			Source.HeightMap.apply_coverage(height, coverage)

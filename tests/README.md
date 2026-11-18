@@ -18,10 +18,40 @@ disposable project containing `addons/GDDraw/` and `tests/` for tests that write
 fixtures or change project settings. Keep that project's cache separate from an
 open editor, especially when checking multiple Godot versions.
 
+`test_documentation.gd` verifies the packaged manual, Help/upgrade routes, and
+Markdown rendering. It also checks generated heading trees, nested and duplicate
+topics, fenced-code exclusions, subsection filtering, collapse-state restoration,
+anchor scrolling, breadcrumbs, Back/Forward, and rapid-navigation scroll isolation.
+
 `test_pointer_input.gd` requires a native display and checks mouse-mode ownership,
 embedded/native modal interruptions, focus loss, missed navigation releases,
 external reimports, and cursor release before filesystem scans. It skips headless
 runs because the dummy display cannot set real hidden/captured mouse modes.
+
+`test_shortcut_focus.gd` requires a native display and dispatches real viewport
+input to focused canvas, Layers tree, text fields, and an outside scene control.
+It checks clipboard/menu accelerator isolation, focus priority over pointer hover,
+hidden-panel behavior, and continued document shortcuts without writing files or
+changing the OS clipboard.
+
+`test_clipboard_interop.gd` checks external-image priority after local Copy/Cut,
+rendered text and snips, copied file paths, repeated Paste, pending-resize changes,
+and Custom fill. It also checks blank Base reuse, new Paint layer placement,
+group/lock handling, retained material data, floating positioning, cancellation,
+single-step undo/redo, saved-document guards and atomic Resize & Paste.
+Runs use mock system images and never change the system clipboard. Image copy
+stays internal; system-image paste uses Godot's available display-server APIs.
+No shell, native clipboard helper, or platform-specific process is used.
+
+`test_screen_capture.gd` checks normalized/clipped crop coordinates, negative
+monitor origins, mixed display scaling, seams, transparent display gaps, invalid
+inputs, and output limits. Native runs open separate synthetic monitor windows
+to check native positions/resolutions, per-monitor images, focus transitions,
+cross-monitor selection, cancellation, pixel-accurate crops without overlay
+decorations, input isolation, and reuse through image paste/custom fill. Its fixture images contain
+no actual desktop screenshots. Image files are written only when explicitly
+passing `-- --capture-fixtures`. Headless runs check crop math and unavailable
+capture reporting.
 
 `test_material_adjustments.gd` checks quick tint/mapping/parallax changes, tile
 badges and context actions, saved-default resets after reopening, and layer undo.
@@ -43,6 +73,28 @@ addon and are not part of a release package.
 installation. Optionally set `GDDRAW_BLEND_FIXTURES` to a local materials directory
 with per-asset subfolders to also check downloaded `.blend` files. These assets
 are read only and are not distributed with the tests.
+
+`test_blend_models.gd` uses `blend_model_fixture.gd` to build small synthetic static
+Blender files. It checks 32/64-bit and modern headers, compression, triangulation,
+UV seams, axis/parent transforms, material slots and overrides, image/color conversion,
+shared meshes, malformed/unsupported data, cancellation, background drop/picker flow,
+scene-switch protection, scene ownership, undo/redo, painting, and portable scene saves.
+Failure checks cover visible popups for unsupported modifiers, damaged files and
+ambiguous folders, precise causes and recovery guidance, successful retries, and
+quiet cancellation. Native runs also capture the failure popup.
+Run on both Godot 4.4 and 4.7. Optionally set `GDDRAW_BLEND_MODEL_FIXTURE` to one local
+static `.blend` model; native runs also open and paint that model in GDDraw and save
+a viewport screenshot. No downloaded model or texture is included in the test suite.
+
+`test_material_emission.gd` checks default-off compatibility, linear/HDR emission,
+Godot Add/Tint imports, filename aliases, editor controls, bounded values, UV2
+rejection, shared coverage/compositors, displacement shader compatibility, lossless
+archive round trips, .tres/EXR saves, 3D painting and undo/redo. Native runs also
+verify emission without scene lights and compare the portable displacement shader.
+After a native run, run the fixture project's Godot editor import, then rerun the
+script with `-- --verify-imported-emission` to check imported EXR textures and
+saved scenes in a fresh process. Emissive documents use format 11; older documents
+retain their existing format when emission is unused.
 
 `test_material_grouping.gd` checks missing-map suggestions across folder, ZIP and
 single-image imports, numeric/resolution/folder boundaries, duplicate choices,

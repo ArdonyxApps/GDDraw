@@ -155,6 +155,7 @@ static func prepare_brush(target, choice: Dictionary, placement: Dictionary, era
 static func compose_channel(target, channel: StringName, job, baseline: Image = null, region := Rect2i(), compact := false, reuse_unchanged := false, dirty_tiles: Dictionary = {}) -> Image:
 	if job.cancelled(): return null
 	var format := Image.FORMAT_RGBA8
+	if channel == &"emission": format = Image.FORMAT_RGBAF
 	if channel in Payload.Source.SCALAR_CHANNELS: format = Image.FORMAT_RF if channel == &"heightmap" else Image.FORMAT_R8
 	var image: Image
 	if baseline and baseline.get_size() in [target.size, Vector2i.ONE] and baseline.get_format() == format and region.has_area():
@@ -248,7 +249,7 @@ static func _direct_detail(target, channel: StringName, compact: bool) -> Image:
 	var found := []
 	if not _direct_payloads(target.nodes, target.size, found) or found.size() != 1: return null
 	var source = found[0].get_source()
-	var format := Image.FORMAT_RF if channel == &"heightmap" else (Image.FORMAT_RGBA8 if channel == &"normal" else Image.FORMAT_R8)
+	var format := Image.FORMAT_RF if channel == &"heightmap" else (Image.FORMAT_RGBAF if channel == &"emission" else (Image.FORMAT_RGBA8 if channel == &"normal" else Image.FORMAT_R8))
 	var image: Image = source._images.get(channel)
 	if image:
 		if image.get_size() != target.size: return null

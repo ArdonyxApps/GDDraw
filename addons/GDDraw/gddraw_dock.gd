@@ -611,6 +611,7 @@ enum MenuCommand {
 	HELP_UPDATE_AVAILABLE,
 	HELP_WHATS_NEW,
 	VIEW_DISPLACEMENT,
+	EDIT_CAPTURE_SCREEN,
 }
 enum SessionTransition {
 	NONE,
@@ -731,6 +732,8 @@ var _layers_delete_button: Button
 var _layers_context_menu: PopupMenu
 var _layers_context_menu_context: Dictionary = {}
 var _layer_node_clipboard: Dictionary = {}
+const ImageClipboard := preload("res://addons/GDDraw/gddraw_clipboard.gd")
+var _image_clipboard: ImageClipboard
 var _layers_lock_hover_context: Dictionary = {}
 var _document_properties_dialog: AcceptDialog
 var _layer_thumbnail_cache: Dictionary = {}
@@ -901,6 +904,18 @@ var _eyedropper_button: Button
 var _selection_mode_button: Button
 var _selection_button: Button
 var _lasso_selection_button: Button
+var _screen_capture_button: Button
+var _screen_snip: ScreenSnip
+var _screen_capture_pending := false
+var _screen_capture_serial := 0
+var _screen_capture_error: AcceptDialog
+var _screen_capture_notice: PanelContainer
+var _screen_capture_notice_title: Label
+var _screen_capture_notice_details: Label
+var _screen_capture_notice_tween: Tween
+var _screen_capture_notice_serial := 0
+const ScreenCapture := preload("res://addons/GDDraw/gddraw_screen_capture.gd")
+const ScreenSnip := preload("res://addons/GDDraw/gddraw_screen_snip.gd")
 var _pan_button: Button
 var _brush_size: SpinBox
 var _brush_preset: OptionButton
@@ -1038,6 +1053,9 @@ var _empty_3d_state_instructions: Label
 var _empty_3d_relink_button: Button
 var _session_picker_dialog: ConfirmationDialog
 var _session_picker_target_label: Label
+var _session_picker_import_notes: RichTextLabel
+var _model_import_task
+var _model_import_error_dialog: AcceptDialog
 var _session_picker_tree: Tree
 var _session_picker_summary_label: Label
 var _session_picker_select_all_button: Button
@@ -1331,6 +1349,7 @@ func _save_preview_3d_grid_preference() -> void:
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_RESIZED:
 		queue_redraw()
+		call_deferred("_position_screen_capture_notice")
 		call_deferred("_reposition_help_update_badge")
 		call_deferred("_apply_layers_panel_width")
 		_resize_3d_paint_viewport()
@@ -1346,6 +1365,7 @@ func _notification(what: int) -> void:
 		_stop_3d_freelook()
 	elif what == NOTIFICATION_VISIBILITY_CHANGED and not is_visible_in_tree():
 		_release_pointer_input()
+		_hide_screen_capture_notice()
 
 
 func _process(delta: float) -> void:
@@ -1404,6 +1424,14 @@ func _draw() -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if not is_visible_in_tree(): return
+	if _screen_capture_pending and event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE:
+		_screen_capture_pending = false
+		_screen_capture_serial += 1
+		_set_status("Desktop capture cancelled.")
+		get_viewport().set_input_as_handled()
+		return
+	if _screen_capture_owns_input(): return
 	if _material_panel and _material_panel.owns_input_focus(): return
 	if _primitive_dialog and _primitive_dialog.visible: return
 	if _primitive_scene_dialog and _primitive_scene_dialog.visible: return
@@ -1426,7 +1454,10 @@ func _input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 		return
 	var action: String = _shortcuts.get_action(event)
-	if action.is_empty() or not _shortcut_is_scoped_to_gddraw():
+	if not _shortcut_is_scoped_to_gddraw():
+		return
+	if action.is_empty():
+		if _handle_menu_shortcut(event): get_viewport().set_input_as_handled()
 		return
 
 	if action == GDDrawShortcutMap.ACTION_GRADIENT:
@@ -1470,6 +1501,17 @@ func _input(event: InputEvent) -> void:
 		return
 
 	get_viewport().set_input_as_handled()
+
+
+func _handle_menu_shortcut(event: InputEvent) -> bool:
+	if not event is InputEventKey or not event.pressed or event.echo: return false
+	if not event.ctrl_pressed and not event.meta_pressed and not event.alt_pressed: return false
+	# The MenuBar's automatic accelerator handler is global to the editor
+	# viewport. Dispatch through the same focus gate as canvas shortcuts instead.
+	_sync_menu_state()
+	for index in _menu_bar.get_menu_count():
+		if _menu_bar.get_menu_popup(index).activate_item_by_event(event): return true
+	return false
 
 
 func _handle_layers_tree_shortcut(event: InputEvent) -> bool:
@@ -1974,6 +2016,10 @@ func _build_ui() -> void:
 		_primitive_scene_options.clear()
 		_primitive_dialog.popup_centered())
 	add_child(_primitive_scene_dialog)
+	_model_import_task = preload("res://addons/GDDraw/gddraw_material_task.gd").new()
+	_model_import_task.cancellation_text = "Cancelling model import…"
+	_model_import_task.operation_cancelled.connect(func(): _set_status("Model import cancelled; the scene was unchanged."))
+	add_child(_model_import_task)
 	_build_3d_session_picker()
 	_build_create_3d_texture_dialog()
 	_build_save_3d_texture_dialog()
@@ -2023,6 +2069,7 @@ func _build_menu_bar() -> void:
 	_menu_bar = MenuBar.new()
 	_menu_bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_menu_bar.prefer_global_menu = false
+	_menu_bar.set_disable_shortcuts(true)
 	_menu_bar.flat = false
 	_apply_menu_bar_style(_menu_bar)
 	_menu_bar_background.add_child(_menu_bar)
@@ -2044,6 +2091,7 @@ func _build_menu_bar() -> void:
 	_edit_menu.add_item("Cut", MenuCommand.EDIT_CUT, KEY_MASK_CTRL | KEY_X)
 	_edit_menu.add_item("Copy", MenuCommand.EDIT_COPY, KEY_MASK_CTRL | KEY_C)
 	_edit_menu.add_item("Paste", MenuCommand.EDIT_PASTE, KEY_MASK_CTRL | KEY_V)
+	_edit_menu.add_item("Capture Screen…", MenuCommand.EDIT_CAPTURE_SCREEN)
 	_edit_menu.add_item("Clear", MenuCommand.EDIT_CLEAR)
 	_edit_menu.add_separator()
 	_edit_menu.add_item("Preferences…", MenuCommand.EDIT_PREFERENCES)
@@ -2273,6 +2321,8 @@ func _on_menu_command(command_id: int) -> void:
 				_copy_selection()
 		MenuCommand.EDIT_PASTE:
 			_paste_selection()
+		MenuCommand.EDIT_CAPTURE_SCREEN:
+			_begin_screen_capture()
 		MenuCommand.EDIT_CLEAR:
 			_clear_canvas()
 		MenuCommand.EDIT_PREFERENCES:
@@ -2438,6 +2488,7 @@ func _close_current_document_now() -> void:
 func _sync_menu_state() -> void:
 	if not _menu_bar or not _canvas:
 		return
+	_set_menu_item_disabled(_edit_menu, MenuCommand.EDIT_CAPTURE_SCREEN, not ScreenCapture.supported() or _screen_capture_owns_input())
 	_update_canvas_resize_control_availability()
 	var has_selection: bool = _canvas.has_active_selection()
 	var has_active_texture: bool = _texture_3d_session != null and _texture_3d_session.has_active_session()
@@ -2490,7 +2541,7 @@ func _sync_menu_state() -> void:
 		MenuCommand.FILE_CLOSE,
 		"Close the current drawing or 3D hierarchy, prompting before discarding unsaved work."
 	)
-	_set_menu_item_disabled(_edit_menu, MenuCommand.EDIT_UNDO, not _history.can_undo())
+	_set_menu_item_disabled(_edit_menu, MenuCommand.EDIT_UNDO, not _history.can_undo() and _dropped_layer_import_context.is_empty())
 	_set_menu_item_disabled(_edit_menu, MenuCommand.EDIT_REDO, not _history.can_redo())
 	_set_menu_item_disabled(_edit_menu, MenuCommand.EDIT_CUT, not has_selection)
 	_set_menu_item_disabled(_edit_menu, MenuCommand.EDIT_COPY, not has_selection)
@@ -3290,6 +3341,12 @@ func _build_options_bar() -> void:
 	_selection_options.add_child(_selection_crop_button)
 
 	_add_tool_options_separator(_selection_options, "Selection Clipboard Separator")
+	_screen_capture_button = _make_icon_button("camera_0.svg", "Capture a desktop region to GDDraw's image clipboard")
+	_screen_capture_button.name = "Capture Screen"
+	_screen_capture_button.disabled = not ScreenCapture.supported()
+	if _screen_capture_button.disabled: _screen_capture_button.tooltip_text = "Desktop capture is unavailable on this display server. Paste an image from your system snipping tool instead."
+	_screen_capture_button.pressed.connect(_begin_screen_capture)
+	_selection_options.add_child(_screen_capture_button)
 
 	_selection_copy_button = _make_icon_button("copy_0.svg", "Copy selection (Ctrl+C)")
 	_selection_copy_button.pressed.connect(_copy_selection)
@@ -8732,6 +8789,11 @@ func _build_3d_session_picker() -> void:
 	_session_picker_target_label.name = "3D Session Target"
 	_session_picker_target_label.add_theme_color_override("font_color", Color(0.78, 0.84, 0.94))
 	content.add_child(_session_picker_target_label)
+	_session_picker_import_notes = RichTextLabel.new()
+	_session_picker_import_notes.custom_minimum_size.y = 76
+	_session_picker_import_notes.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_session_picker_import_notes.hide()
+	content.add_child(_session_picker_import_notes)
 	var selection_row := HBoxContainer.new()
 	selection_row.name = "3D Session Selection Controls"
 	selection_row.add_theme_constant_override("separation", 8)
@@ -10768,7 +10830,8 @@ func _on_text_draft_finished(committed: bool) -> void:
 
 
 func _on_text_draft_copied(as_image: bool) -> void:
-	_set_status("Copied text box image. Paste it as a selection." if as_image else "Copied selected text.")
+	if as_image: _share_copied_image(_canvas.get_clipboard_image_copy(), "Copied text box image.")
+	else: _set_status("Copied selected text.")
 
 
 func _copy_text_draft_contextual() -> void:
@@ -11617,15 +11680,9 @@ func _on_custom_fill_select_pressed() -> void:
 
 
 func _on_custom_fill_paste_pressed() -> void:
-	var clipboard_image: Image
-	var clipboard_label := "clipboard image"
-	if _canvas and _canvas.has_clipboard_image():
-		clipboard_image = _canvas.get_clipboard_image_copy()
-		clipboard_label = "GDDraw selection clipboard"
-	else:
-		var clipboard_source := _get_system_clipboard_image_source()
-		clipboard_image = clipboard_source.get("image", null)
-		clipboard_label = str(clipboard_source.get("label", clipboard_label))
+	var clipboard_source := _resolve_image_paste_source()
+	var clipboard_image: Image = clipboard_source.get("image")
+	var clipboard_label := str(clipboard_source.get("label", "clipboard image"))
 	if not clipboard_image or clipboard_image.is_empty():
 		_set_status("Copy a GDDraw selection or an image to the clipboard first.")
 		return
@@ -14512,7 +14569,10 @@ func _on_floating_selection_committed() -> void:
 	_update_selection_action_buttons()
 	_sync_3d_paint_texture()
 	_update_3d_session_status()
-	_set_status("Added %s as a transformed layer." % str(import_context.get("layer_name", "dropped image")))
+	if import_context.get("clipboard", false):
+		_set_status("Pasted %s." % str(import_context.get("layer_name", "clipboard image")))
+	else:
+		_set_status("Added %s as a transformed layer." % str(import_context.get("layer_name", "dropped image")))
 
 
 func _on_floating_selection_canceled() -> void:
@@ -14531,14 +14591,153 @@ func _restore_canceled_dropped_layer_import(import_context: Dictionary) -> void:
 	_sync_canvas_to_active_layer()
 	_refresh_canvas_visible_pixels_state()
 	_update_selection_action_buttons()
-	_set_status("Canceled the dropped layer import.")
+	_set_status("Canceled paste." if import_context.get("clipboard", false) else "Canceled the dropped layer import.")
+
+
+func _screen_capture_owns_input() -> bool:
+	return _screen_capture_pending or (is_instance_valid(_screen_snip) and _screen_snip.visible) or (is_instance_valid(_screen_capture_error) and _screen_capture_error.visible)
+
+
+func _begin_screen_capture() -> void:
+	if _screen_capture_owns_input(): return
+	_hide_screen_capture_notice()
+	_release_pointer_input()
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	_screen_capture_pending = true
+	_screen_capture_serial += 1
+	var serial := _screen_capture_serial
+	# Let the source menu close before reading the desktop. Cancellation leaves
+	# both clipboards unchanged; only a completed snip publishes an image.
+	await get_tree().process_frame
+	await get_tree().process_frame
+	if serial != _screen_capture_serial or not _screen_capture_pending: return
+	if not is_inside_tree() or not is_visible_in_tree():
+		_screen_capture_pending = false
+		return
+	var snapshot := _capture_desktop_snapshot()
+	_screen_capture_pending = false
+	if not snapshot.ok:
+		_show_screen_capture_error(snapshot.message)
+		return
+	_open_screen_capture(snapshot)
+
+
+func _capture_desktop_snapshot() -> Dictionary:
+	return ScreenCapture.capture_desktop()
+
+
+func _open_screen_capture(snapshot: Dictionary) -> void:
+	_screen_snip = ScreenSnip.new()
+	add_child(_screen_snip)
+	_screen_snip.captured.connect(_on_screen_captured)
+	_screen_snip.cancelled.connect(_on_screen_capture_cancelled)
+	if not _screen_snip.open_snapshot(snapshot):
+		_screen_snip.queue_free()
+		_screen_snip = null
+		_show_screen_capture_error("Could not open desktop capture. Paste an image from your system snipping tool instead.")
+
+
+func _on_screen_captured(image: Image) -> void:
+	_screen_snip = null
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	if not _canvas or not _canvas.set_clipboard_image(image):
+		_show_screen_capture_error("The captured image could not be copied into GDDraw.")
+		return
+	get_window().grab_focus()
+	_canvas.call_deferred("grab_focus")
+	_update_selection_action_buttons()
+	_share_copied_image(image, "Copied %d × %d capture. Paste (Ctrl+V) or use Paste Image in Custom fill." % [image.get_width(), image.get_height()])
+	_show_screen_capture_notice(image.get_size())
+
+
+func _show_screen_capture_notice(image_size: Vector2i) -> void:
+	_hide_screen_capture_notice()
+	var serial := _screen_capture_notice_serial
+	if not _screen_capture_notice:
+		_screen_capture_notice = PanelContainer.new()
+		_screen_capture_notice.name = "Capture Clipboard Confirmation"
+		_screen_capture_notice.hide()
+		_screen_capture_notice.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_screen_capture_notice.z_index = 64
+		_screen_capture_notice.minimum_size_changed.connect(_position_screen_capture_notice)
+		var style := _make_help_description_style()
+		style.bg_color = _get_editor_background_color().darkened(0.2)
+		style.border_color = Color(0.42, 0.62, 0.84)
+		style.shadow_color = Color(0, 0, 0, 0.3)
+		style.shadow_size = 6
+		_screen_capture_notice.add_theme_stylebox_override("panel", style)
+		_workspace_region.add_child(_screen_capture_notice)
+		var content := VBoxContainer.new()
+		content.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		content.add_theme_constant_override("separation", 4)
+		_screen_capture_notice.add_child(content)
+		_screen_capture_notice_title = Label.new()
+		_screen_capture_notice_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_screen_capture_notice_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		_screen_capture_notice_title.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		_screen_capture_notice_title.add_theme_font_size_override("font_size", get_theme_default_font_size() + 1)
+		content.add_child(_screen_capture_notice_title)
+		_screen_capture_notice_details = Label.new()
+		_screen_capture_notice_details.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_screen_capture_notice_details.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		_screen_capture_notice_details.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		content.add_child(_screen_capture_notice_details)
+	_screen_capture_notice_title.text = "Image copied to GDDraw clipboard"
+	_screen_capture_notice_details.text = "%d × %d px · Paste with Ctrl+V" % [image_size.x, image_size.y]
+	# Wrapped labels initially have no usable width. Keep the panel transparent
+	# until container sorting has measured their height at the final width.
+	_screen_capture_notice.modulate.a = 0.0
+	_position_screen_capture_notice()
+	_screen_capture_notice.show()
+	for pass_index in 2:
+		await get_tree().process_frame
+		if serial != _screen_capture_notice_serial or not is_visible_in_tree(): return
+		_position_screen_capture_notice()
+	_screen_capture_notice.modulate.a = 1.0
+	_screen_capture_notice_tween = create_tween()
+	_screen_capture_notice_tween.tween_interval(2.2)
+	_screen_capture_notice_tween.tween_property(_screen_capture_notice, "modulate:a", 0.0, 0.45)
+	_screen_capture_notice_tween.tween_callback(_screen_capture_notice.hide)
+
+
+func _position_screen_capture_notice() -> void:
+	if not is_instance_valid(_screen_capture_notice): return
+	var width := minf(420.0, maxf(1.0, _workspace_region.size.x - 24.0))
+	_screen_capture_notice.size = Vector2(width, 0.0)
+	_screen_capture_notice.position = Vector2((_workspace_region.size.x - width) * 0.5, 56.0)
+
+
+func _hide_screen_capture_notice() -> void:
+	_screen_capture_notice_serial += 1
+	if _screen_capture_notice_tween:
+		_screen_capture_notice_tween.kill()
+		_screen_capture_notice_tween = null
+	if is_instance_valid(_screen_capture_notice): _screen_capture_notice.hide()
+
+
+func _on_screen_capture_cancelled() -> void:
+	_screen_snip = null
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	_set_status("Desktop capture cancelled.")
+
+
+func _show_screen_capture_error(message: String) -> void:
+	if not _screen_capture_error:
+		_screen_capture_error = AcceptDialog.new()
+		_screen_capture_error.title = "Desktop capture unavailable"
+		_screen_capture_error.get_label().autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		_screen_capture_error.get_label().custom_minimum_size.x = 440
+		add_child(_screen_capture_error)
+	_screen_capture_error.dialog_text = message
+	_screen_capture_error.popup_centered(Vector2i(480, 180))
+	_set_status(message)
 
 
 func _cut_selection() -> void:
 	if not _canvas:
 		return
 	if _canvas.cut_selection():
-		_set_status("Cut selection.")
+		_share_copied_image(_canvas.get_clipboard_image_copy(), "Cut selection.")
 	else:
 		_set_status("Select an area before cutting.")
 	_update_selection_action_buttons()
@@ -14548,7 +14747,7 @@ func _copy_selection() -> void:
 	if not _canvas:
 		return
 	if _canvas.copy_selection():
-		_set_status("Copied selection.")
+		_share_copied_image(_canvas.get_clipboard_image_copy(), "Copied selection.")
 	else:
 		_set_status("Select an area before copying.")
 	_update_selection_action_buttons()
@@ -14557,18 +14756,15 @@ func _copy_selection() -> void:
 func _paste_selection() -> void:
 	if not _canvas:
 		return
-	if not _canvas.has_clipboard_image():
-		var clipboard_source := _get_system_clipboard_image_source()
-		var clipboard_image: Image = clipboard_source.get("image", null)
-		if clipboard_image:
-			_paste_external_clipboard_image(clipboard_image, str(clipboard_source.get("label", "clipboard image")))
-			return
-	if _canvas.paste_selection():
-		_select_tool(GDDrawCanvasControl.ToolMode.SELECT)
-		_set_status("Pasted selection.")
-	else:
+	var clipboard_source := _resolve_image_paste_source()
+	var image: Image = clipboard_source.get("image")
+	if not image or image.is_empty():
 		_set_status("Copy an image or cut/copy a GDDraw selection before pasting.")
-	_update_selection_action_buttons()
+		return
+	if not clipboard_source.get("internal", false):
+		_paste_external_clipboard_image(image, str(clipboard_source.get("label", "clipboard image")))
+	else:
+		_begin_clipboard_layer_paste(image, "clipboard image", false)
 
 
 func _paste_external_clipboard_image(image: Image, label: String) -> void:
@@ -14590,22 +14786,79 @@ func _paste_external_clipboard_image(image: Image, label: String) -> void:
 
 
 func _paste_external_clipboard_image_now(image: Image, label: String, resize_canvas: bool) -> void:
-	if not image or image.is_empty() or not _canvas:
-		return
-	if resize_canvas and _reject_locked_canvas_resize():
-		return
-	if resize_canvas:
-		var image_size := Vector2i(image.get_width(), image.get_height())
-		if image_size != _canvas.get_canvas_size():
-			_push_undo(_canvas.resize_canvas(image_size, true))
-			_history.clear_redo()
-			_update_history_buttons()
-	if _canvas.set_clipboard_image(image) and _canvas.paste_selection():
-		_select_tool(GDDrawCanvasControl.ToolMode.SELECT)
-		_set_status("Pasted " + label + ".")
-	else:
-		_set_status("Copy an image or cut/copy a GDDraw selection before pasting.")
+	if _begin_clipboard_layer_paste(image, label, resize_canvas):
+		_ensure_image_clipboard().remember_import(image)
+
+
+func _can_reuse_empty_base_for_paste(target) -> bool:
+	if _layer_session.session_kind != "2d" or target.nodes.size() != 1: return false
+	var node = target.nodes[0]
+	return (
+		node.id == "layer_1" and target.selected_layer_id == node.id
+		and target._next_node_serial == 2 and node.name == "Base"
+		and node.is_paint_layer() and not node.is_editable_layer()
+		and node.visible and not node.locked and is_equal_approx(node.opacity, 1.0)
+		and node.origin == Vector2i.ZERO and node.image and node.image.is_invisible()
+		and node.eraser_source and node.eraser_source.is_invisible()
+	)
+
+
+func _begin_clipboard_layer_paste(image: Image, label: String, resize_canvas: bool) -> bool:
+	if not image or image.is_empty() or not _canvas or not _layer_session: return false
+	if resize_canvas and _reject_locked_canvas_resize(): return false
+	# Finish the previous paste/draft before choosing the destination. In
+	# particular, a second paste must not replace the first floating image.
+	_prepare_layer_operation()
+	var target = _layer_session.get_active_target()
+	if not target: return false
+	var previous_state: Dictionary = _layer_session.capture_state()
+	var reuse_base := _can_reuse_empty_base_for_paste(target)
+	var layer_id: String = target.selected_layer_id
+	if not reuse_base:
+		var context := _get_selected_layers_context()
+		var node = target.find_node(str(context.get("node_id", ""))) if str(context.get("target_id", "")) == target.target_id else null
+		if not node: node = target.get_selected_layer()
+		var parent_group_id := ""
+		var index := 0
+		if node:
+			if node.is_group():
+				parent_group_id = node.id
+			else:
+				var location: Dictionary = target.get_node_location(node.id)
+				parent_group_id = str(location.get("parent_group_id", ""))
+				index = int(location.get("index", 0))
+		layer_id = target.add_paint_layer("", null, parent_group_id, index)
+		if layer_id.is_empty():
+			_set_status("Could not paste at the selected layer location; its group may be locked.")
+			return false
+	var import_context := {
+		"previous_state": previous_state, "target_id": target.target_id,
+		"layer_id": layer_id, "layer_name": label, "clipboard": true,
+	}
+	if resize_canvas and image.get_size() != target.size:
+		if not target.resize_layers(image.get_size(), true):
+			_restore_canceled_dropped_layer_import(import_context)
+			_set_status("Could not resize the document for the clipboard image.")
+			return false
+	if not _select_paint_layer(target.target_id, layer_id):
+		_restore_canceled_dropped_layer_import(import_context)
+		return false
+	_dropped_layer_import_context = import_context
+	_select_tool(GDDrawCanvasControl.ToolMode.SELECT)
+	if not _canvas.set_clipboard_image(image) or not _canvas.begin_imported_floating_selection(image):
+		_dropped_layer_import_context.clear()
+		_restore_canceled_dropped_layer_import(import_context)
+		_set_status("Could not start a transform for the clipboard image.")
+		return false
+	_refresh_layers_tree({"kind": "paint", "target_id": target.target_id, "node_id": layer_id})
+	_refresh_canvas_visible_pixels_state()
 	_update_selection_action_buttons()
+	_sync_3d_paint_texture(_get_canvas_output_image())
+	_update_3d_session_status(_get_canvas_output_image())
+	if image.get_width() > target.size.x or image.get_height() > target.size.y:
+		_canvas.call_deferred("frame_floating_selection")
+	_set_status("Pasted %s. Move, scale, or rotate it; press Enter to confirm or Escape to cancel." % label)
+	return true
 
 
 func _paste_pending_clipboard_image_with_resize() -> void:
@@ -15151,6 +15404,7 @@ func _undo() -> void:
 
 func _redo() -> void:
 	_resolve_3d_brush_gesture(false)
+	if not _dropped_layer_import_context.is_empty(): _prepare_layer_operation()
 	if not _history.can_redo():
 		return
 	var material_context := _capture_material_history_context()
@@ -15849,27 +16103,67 @@ func _open_3d_drop_session_picker(data: Variant) -> bool:
 		return true
 	return false
 
+func _get_model_drop_context() -> Dictionary:
+	if not _plugin: return {}
+	return {"root": _plugin.get_editor_interface().get_edited_scene_root(), "undo": _plugin.get_undo_redo()}
+
 func _load_dropped_3d_model(data: Variant) -> void:
-	var scene: Node = _plugin.get_editor_interface().get_edited_scene_root() if _plugin else null
+	if _model_import_task and _model_import_task.busy():
+		_set_status("Finish or cancel the current model import first.")
+		return
+	var context := _get_model_drop_context()
+	var scene: Node = context.get("root")
 	if not scene:
-		_set_status("Open a scene before dropping a model. GDDraw adds the model to that scene so its painted material can be saved.")
+		_show_model_import_error("Open a scene before dropping a model. GDDraw adds the model to that scene so its painted material can be saved.")
+		return
+	var blend := ModelDrop.blend_source(data)
+	if not blend.is_empty():
+		_release_pointer_input()
+		var captured := weakref(scene)
+		_model_import_task.run(func(job): return ModelDrop.BlendModel.read_model(blend, job), func(decoded): _complete_blend_model_drop(decoded, captured, blend), "Importing Blender Model")
 		return
 	_set_status("Loading 3D model…")
 	await get_tree().process_frame
-	if not is_instance_valid(scene) or _plugin.get_editor_interface().get_edited_scene_root() != scene: return
+	if not is_instance_valid(scene) or _get_model_drop_context().get("root") != scene: return
 	var result := ModelDrop.load_model(data)
+	var source = ModelDrop.extract(data)
+	_accept_dropped_3d_model(result, scene, context.get("undo"), source if source is String else "")
+
+func _complete_blend_model_drop(decoded: Dictionary, captured: WeakRef, source_path := "") -> void:
+	var scene: Node = captured.get_ref()
+	if not is_instance_valid(scene) or _get_model_drop_context().get("root") != scene:
+		_set_status("The edited scene changed; no model was added.")
+		return
+	var result := ModelDrop.BlendModel.materialize(decoded)
+	_accept_dropped_3d_model(result, scene, _get_model_drop_context().get("undo"), source_path)
+
+func _show_model_import_error(message: String, source_path := "") -> void:
+	var reason := message.strip_edges()
+	if reason.is_empty(): reason = "The model could not be read. Check that it is a supported, complete model file."
+	_set_status("Model import failed: " + reason.replace("\n", " "))
+	_release_pointer_input()
+	if not _model_import_error_dialog:
+		_model_import_error_dialog = AcceptDialog.new()
+		_model_import_error_dialog.title = "Model Import Failed"
+		_model_import_error_dialog.dialog_autowrap = true
+		add_child(_model_import_error_dialog)
+	var file := source_path.trim_suffix("/").get_file()
+	_model_import_error_dialog.dialog_text = ("Could not import %s.\n\n" % file if not file.is_empty() else "") + reason
+	_model_import_error_dialog.popup_centered(Vector2i(560, 200))
+
+func _accept_dropped_3d_model(result: Dictionary, scene: Node, undo: Object, source_path := "") -> void:
 	if not result.ok:
-		_set_status(result.message)
+		_show_model_import_error(str(result.get("message", "")), source_path)
 		return
 	var discovery := preload("res://addons/GDDraw/gddraw_3d_layer_discovery.gd").new()
 	var inspection := discovery.discover([result.node], discovery.Scope.SELECTED_HIERARCHY)
 	if inspection.status != "ok":
 		result.node.free()
-		_set_status(inspection.message)
+		_show_model_import_error(inspection.message, source_path)
 		return
-	ModelDrop.attach(result.node, scene, _plugin.get_undo_redo())
+	ModelDrop.attach(result.node, scene, undo)
 	await get_tree().process_frame
-	if not is_instance_valid(result.node) or not result.node.is_inside_tree(): return
+	if not is_instance_valid(result.node) or not result.node.is_inside_tree() or _get_model_drop_context().get("root") != scene: return
 	_open_3d_scope_picker([result.node])
 	_set_status("Added %s to the scene. Choose the surfaces to paint; adding the model is undoable." % result.node.name)
 
@@ -16255,6 +16549,13 @@ func _rebuild_3d_session_picker_tree() -> void:
 		if is_instance_valid(selected_root):
 			root_names.push_back(str(selected_root.name))
 	_session_picker_target_label.text = "Hierarchy: %s" % ", ".join(root_names)
+	var import_notes := PackedStringArray()
+	for selected_root in _session_picker_roots:
+		if not is_instance_valid(selected_root): continue
+		for note in selected_root.get_meta("gddraw_import_notes", PackedStringArray()):
+			if note not in import_notes: import_notes.append(note)
+	_session_picker_import_notes.text = "\n".join(import_notes)
+	_session_picker_import_notes.visible = not import_notes.is_empty()
 	_session_picker_reason_label.text = (
 		"All compatible textures are selected by default. Clear any object or material you do not want to bring into GDDraw."
 		if str(_session_picker_layer_discovery.get("status", "error")) == "ok"
@@ -16444,6 +16745,9 @@ func _confirm_3d_session_picker() -> void:
 func _clear_3d_session_picker() -> void:
 	_session_picker_roots.clear()
 	_session_picker_layer_discovery.clear()
+	if _session_picker_import_notes:
+		_session_picker_import_notes.text = ""
+		_session_picker_import_notes.hide()
 	if _session_picker_tree:
 		_session_picker_tree.clear()
 	if _session_picker_summary_label:
@@ -17281,7 +17585,7 @@ func _advance_3d_batch_writes() -> void:
 				result["assigned"] = false
 				pending_imports.append(result)
 				_batch_texture_save_context["pending_imports"] = pending_imports
-				_save_3d_batch_dialog.set_row_status(target_id, "Importing %d channels" % result.timings.written_channels if result.timings.written_channels > 0 else "Reusing 6 channels")
+				_save_3d_batch_dialog.set_row_status(target_id, "Importing %d channels" % result.timings.written_channels if result.timings.written_channels > 0 else "Reusing %d channels" % MaterialPayload.Source.CHANNELS.size())
 		elif int(row.get("action", _save_3d_batch_dialog.ACTION_SAVE)) == _save_3d_batch_dialog.ACTION_SAVE_AS:
 			var destination := str(row.get("destination", ""))
 			result = texture_session.write_image_as(image, destination)
@@ -18174,6 +18478,8 @@ func _configure_albedo_preview(material: StandardMaterial3D) -> void:
 		material.set(property, null)
 	material.normal_enabled = false
 	material.ao_enabled = false
+	material.emission_enabled = false
+	material.emission_texture = null
 	material.heightmap_enabled = false
 	material.roughness = 1.0
 	material.metallic = 0.0
@@ -18368,12 +18674,20 @@ func _material_surface_channels(target, live_workspace: Image = null, region := 
 	# A synchronous edit must expand a compact baseline for the whole target,
 	# rather than accidentally uploading its small dirty patch as the whole map.
 	var preview_channels: Array = [&"albedo"] if cached.get("albedo_only", false) else MaterialPayload.Source.CHANNELS
+	var has_emission := MaterialPayload.Source.Emission.has_values(target.nodes)
 	for channel in preview_channels:
+		if channel == &"emission" and not has_emission: continue
 		if cached.has(channel) and cached[channel].image.get_size() != target.size:
 			area = Rect2i(Vector2i.ZERO, target.size)
 			break
 	for channel in preview_channels:
 		if not live_workspace and channel != &"albedo" and cached.has(channel) and cached.get("surface_key", "") == surface_key and not cached.get("live", false): continue
+		if channel == &"emission" and not has_emission:
+			if not cached.has(channel) or cached[channel].image.get_size() != Vector2i.ONE or cached[channel].image.get_pixel(0, 0) != Color.BLACK:
+				var black := Image.create_empty(1, 1, false, Image.FORMAT_RGBAF)
+				black.fill(Color.BLACK)
+				cached[channel] = {"image": black, "texture": ImageTexture.create_from_image(black)}
+			continue
 		if channel == &"albedo" and not prepared_albedo.is_empty():
 			cached[channel] = prepared_albedo
 			continue
@@ -18442,6 +18756,7 @@ func _configure_material_surface_preview(material: StandardMaterial3D, target, c
 	material.normal_enabled = true
 	material.normal_scale = 1.0
 	material.ao_texture = channels.ao.texture
+	MaterialPayload.Source.Emission.configure(material, channels.emission.texture)
 	MaterialPayload.Source.HeightMap.configure(material, channels.heightmap.texture)
 	material.ao_enabled = true
 	material.ao_on_uv2 = false
@@ -19168,7 +19483,8 @@ func _capture_3d_preview_surface(preview: StandardMaterial3D, source: StandardMa
 	# import onward, and retain it for undoing the first Material conversion.
 	# Referenced textures are read-only; painting still uses private output maps.
 	var original := {}
-	for property in ["roughness", "roughness_texture", "roughness_texture_channel", "metallic", "metallic_texture", "metallic_texture_channel", "metallic_specular", "specular_mode", "normal_enabled", "normal_texture", "normal_scale", "ao_enabled", "ao_texture", "ao_texture_channel", "ao_on_uv2", "ao_light_affect", "heightmap_enabled", "heightmap_texture", "heightmap_scale", "heightmap_flip_texture", "heightmap_flip_tangent", "heightmap_flip_binormal", "heightmap_deep_parallax", "heightmap_min_layers", "heightmap_max_layers"]:
+	for property in ["emission_enabled", "emission", "emission_texture", "emission_energy_multiplier", "emission_operator", "emission_on_uv2", "emission_intensity", "roughness", "roughness_texture", "roughness_texture_channel", "metallic", "metallic_texture", "metallic_texture_channel", "metallic_specular", "specular_mode", "normal_enabled", "normal_texture", "normal_scale", "ao_enabled", "ao_texture", "ao_texture_channel", "ao_on_uv2", "ao_light_affect", "heightmap_enabled", "heightmap_texture", "heightmap_scale", "heightmap_flip_texture", "heightmap_flip_tangent", "heightmap_flip_binormal", "heightmap_deep_parallax", "heightmap_min_layers", "heightmap_max_layers"]:
+		if property == "emission_intensity" and not ProjectSettings.get_setting(MaterialPayload.Source.Emission.PHYSICAL_UNITS, false): continue
 		original[property] = source.get(property) if source else preview.get(property)
 		preview.set(property, original[property])
 	preview.set_meta("gddraw_original_surface", original)
@@ -21440,6 +21756,28 @@ func _get_texture_image(texture: Texture2D) -> Image:
 	return image
 
 
+func _ensure_image_clipboard() -> ImageClipboard:
+	if not is_instance_valid(_image_clipboard):
+		_image_clipboard = ImageClipboard.new()
+		add_child(_image_clipboard)
+	return _image_clipboard
+
+
+func _share_copied_image(image: Image, message: String) -> void:
+	if not image or image.is_empty(): return
+	_ensure_image_clipboard().remember_copy(_get_system_clipboard_image_source())
+	_set_status(message + " Available in GDDraw's image clipboard.")
+
+
+func _resolve_image_paste_source() -> Dictionary:
+	# A cached selection must not hide a more recent image copied in another app.
+	var external := _get_system_clipboard_image_source()
+	if _canvas and _canvas.has_clipboard_image():
+		if external.is_empty() or _ensure_image_clipboard().internal_is_current(external):
+			return {"image": _canvas.get_clipboard_image_copy(), "label": "GDDraw selection clipboard", "internal": true}
+	return external
+
+
 func _get_system_clipboard_image_source() -> Dictionary:
 	if not _system_clipboard_available():
 		return {}
@@ -21896,7 +22234,7 @@ func _set_2d_document_baseline(path: String, image: Image) -> void:
 func _is_2d_document_dirty() -> bool:
 	if not _canvas or not _document_baseline_image:
 		return false
-	if _canvas.has_text_draft():
+	if _canvas.has_text_draft() or not _dropped_layer_import_context.is_empty():
 		return true
 	if not _layer_document_path.is_empty() and _layer_session and _layer_session.has_method("is_layered_dirty"):
 		return _layer_session.is_layered_dirty()
@@ -22477,6 +22815,8 @@ func _colors_match(left: Color, right: Color) -> bool:
 
 
 func _shortcut_is_scoped_to_gddraw() -> bool:
+	if not is_visible_in_tree(): return false
+	if _screen_capture_owns_input(): return false
 	if _open_dialog and _open_dialog.visible:
 		return false
 	if _save_dialog and _save_dialog.visible:
@@ -22489,7 +22829,8 @@ func _shortcut_is_scoped_to_gddraw() -> bool:
 		return false
 
 	var focus_owner := get_viewport().gui_get_focus_owner()
-	if focus_owner and (focus_owner == self or is_ancestor_of(focus_owner)):
+	if focus_owner:
+		if focus_owner != self and not is_ancestor_of(focus_owner): return false
 		if focus_owner is LineEdit or focus_owner is TextEdit or focus_owner is SpinBox:
 			return false
 		return true

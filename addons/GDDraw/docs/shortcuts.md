@@ -2,6 +2,8 @@
 
 Shortcuts use `Ctrl` terminology. On platforms where Godot maps command shortcuts differently, use the platform-equivalent primary modifier.
 
+GDDraw shortcuts follow keyboard focus. When Godot's scene editor, Scene tree, Inspector, or another control has focus, its own shortcuts remain available even with GDDraw open or the pointer over the addon. Text fields keep their normal editing shortcuts. With no control focused, hovering GDDraw makes its shortcuts available; a hidden GDDraw panel does not claim them.
+
 ## Files and history
 
 - `Ctrl+N` — New document.
@@ -15,16 +17,20 @@ Shortcuts use `Ctrl` terminology. On platforms where Godot maps command shortcut
 
 ## Canvas clipboard and selection
 
+The camera button or **Edit > Capture Screen…** starts a desktop snip. Drag and release to copy into GDDraw's internal image clipboard; use **Escape** or right-click to cancel. Copied/cut pixels and rendered text images use the same internal clipboard. Paste accepts changed external clipboard images even after an earlier GDDraw copy. Image copy leaves the system clipboard unchanged; use PNG export to transfer artwork to another application. Text fields keep normal system text copy/paste.
+
 - `Ctrl+A` — Select all.
 - `Ctrl+X` — Cut the current pixel selection.
 - `Ctrl+C` — Copy the current pixel selection.
-- `Ctrl+V` — Paste pixels or an image as a floating selection.
+- `Ctrl+V` — Paste an image as floating content in the default empty Base or a new Paint layer above existing artwork.
 - `Ctrl+D` — Duplicate the current selection.
 - `Delete` — Delete selected pixels.
 - `Enter` — Commit a floating selection or layer rename.
 - `Escape` — Cancel a transform, rename, text draft, or active selection state.
 - Arrow keys — Nudge the selection by one pixel.
 - `Shift+Arrow` — Nudge the selection by ten pixels.
+
+For a pasted image, **Enter** confirms placement and **Escape** cancels the entire paste, including its temporary layer and any accepted canvas resize. One Undo reverses the complete paste. See [Desktop capture and image clipboard](tools.md#capture-a-desktop-region).
 
 ## Layers tree
 

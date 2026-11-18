@@ -6,8 +6,9 @@ const LEGACY_SHADER := preload("res://addons/GDDraw/gddraw_material_displacement
 const LEGACY_SHADER_V2 := preload("res://addons/GDDraw/gddraw_material_displacement_v2.gdshader")
 const LEGACY_SHADER_V3 := preload("res://addons/GDDraw/gddraw_material_displacement_v3.gdshader")
 const LEGACY_SHADER_V4 := preload("res://addons/GDDraw/gddraw_material_displacement_v4.gdshader")
+const LEGACY_SHADER_V5 := preload("res://addons/GDDraw/gddraw_material_displacement_v5.gdshader")
 const Center := preload("res://addons/GDDraw/gddraw_displacement_center.gd")
-const CURRENT_VERSION := 5
+const CURRENT_VERSION := 6
 const DEFAULT_AMOUNT := 0.08
 const ToolLimits := preload("res://addons/GDDraw/gddraw_tool_limits.gd")
 const HeightMap := preload("res://addons/GDDraw/gddraw_height_map.gd")
@@ -52,7 +53,7 @@ static func output(source: StandardMaterial3D) -> Material:
 ## support to an arbitrary or manually modified ShaderMaterial.
 static func standard(resource: Resource) -> StandardMaterial3D:
 	if resource is StandardMaterial3D: return resource
-	if not resource is ShaderMaterial or resource.get_script() or resource.next_pass or resource.get_meta(VERSION, 0) not in [1, 2, 3, 4, CURRENT_VERSION]: return null
+	if not resource is ShaderMaterial or resource.get_script() or resource.next_pass or resource.get_meta(VERSION, 0) not in [1, 2, 3, 4, 5, CURRENT_VERSION]: return null
 	var authored = resource.get_meta(SURFACE, null)
 	if not authored is StandardMaterial3D or authored.get_script() or authored.next_pass or not resource.shader: return null
 	if resource.shader.code != _shader_variant(authored, resource.get_meta(VERSION)).code: return null
@@ -61,6 +62,12 @@ static func standard(resource: Resource) -> StandardMaterial3D:
 	for channel in ["albedo", "roughness", "metallic", "normal", "ao"]:
 		result.set(channel + "_texture", resource.get_shader_parameter(channel + "_map"))
 	result.heightmap_texture = resource.get_shader_parameter("height_map")
+	if resource.get_meta(VERSION) >= 6:
+		result.emission_texture = resource.get_shader_parameter("emission_map")
+		for pair in [["emission_enabled", "use_emission"], ["emission", "emission_color"], ["emission_energy_multiplier", "emission_strength"], ["emission_operator", "emission_operator"]]:
+			result.set(pair[0], resource.get_shader_parameter(pair[1]))
+		if ProjectSettings.get_setting("rendering/lights_and_shadows/use_physical_light_units", false):
+			result.emission_energy_multiplier = result.emission_energy_multiplier / authored.emission_intensity if authored.emission_intensity > 0 else 0.0
 	HeightMap.set_parallax(result, HeightMap.parallax_enabled(authored))
 	for pair in [["albedo_color", "albedo_color"], ["roughness", "roughness_value"], ["metallic", "metallic_value"], ["metallic_specular", "specular_value"], ["normal_enabled", "use_normal"], ["normal_scale", "normal_strength"], ["ao_enabled", "use_ao"], ["ao_light_affect", "ao_light_affect"], ["texture_repeat", "repeat_texture"], ["heightmap_flip_texture", "invert_height"]]:
 		var parameter = resource.get_shader_parameter(pair[1])
@@ -113,7 +120,7 @@ static func _shader_variant(source: StandardMaterial3D, version: int) -> Shader:
 	var key := modes + str(nearest) + str(version)
 	if not _variants.has(key):
 		var variant := Shader.new()
-		var template: Shader = {1: LEGACY_SHADER, 2: LEGACY_SHADER_V2, 3: LEGACY_SHADER_V3, 4: LEGACY_SHADER_V4}.get(version, SHADER)
+		var template: Shader = {1: LEGACY_SHADER, 2: LEGACY_SHADER_V2, 3: LEGACY_SHADER_V3, 4: LEGACY_SHADER_V4, 5: LEGACY_SHADER_V5}.get(version, SHADER)
 		variant.code = template.code.replace("render_mode diffuse_burley, specular_schlick_ggx;", "render_mode " + modes + ";")
 		if nearest: variant.code = variant.code.replace("filter_linear_mipmap", "filter_nearest")
 		_variants[key] = variant
@@ -124,6 +131,12 @@ static func update(result: ShaderMaterial, source: StandardMaterial3D) -> void:
 	for channel in ["albedo", "roughness", "metallic", "normal", "ao"]:
 		result.set_shader_parameter(channel + "_map", source.get(channel + "_texture"))
 	result.set_shader_parameter("height_map", source.heightmap_texture)
+	result.set_shader_parameter("emission_map", source.emission_texture)
+	result.set_shader_parameter("use_emission", source.emission_enabled)
+	result.set_shader_parameter("has_emission_map", source.emission_texture != null)
+	result.set_shader_parameter("emission_color", source.emission)
+	result.set_shader_parameter("emission_strength", preload("res://addons/GDDraw/gddraw_emission_map.gd").energy(source))
+	result.set_shader_parameter("emission_operator", source.emission_operator)
 	result.set_shader_parameter("albedo_color", source.albedo_color)
 	result.set_shader_parameter("roughness_value", source.roughness)
 	result.set_shader_parameter("metallic_value", source.metallic)

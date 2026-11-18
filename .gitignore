@@ -25,6 +25,12 @@ bk_assets/*
 /local_test/*
 !/local_test/.gdignore
 tests/*
+!/tests/test_blend_models.gd
+!/tests/blend_model_fixture.gd
+!/tests/test_material_emission.gd
+!/tests/test_shortcut_focus.gd
+!/tests/test_screen_capture.gd
+!/tests/test_clipboard_interop.gd
 /resources/
 
 # BlendKit Plugin

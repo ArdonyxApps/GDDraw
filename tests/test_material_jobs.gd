@@ -256,6 +256,9 @@ func resolution_checks(editor, folder: String):
 	material.heightmap_texture = ImageTexture.create_from_image(small_map)
 	material.normal_enabled = true
 	material.ao_enabled = true
+	material.emission_enabled = true
+	material.emission = Color.WHITE
+	material.emission_operator = BaseMaterial3D.EMISSION_OP_MULTIPLY
 	material.heightmap_enabled = true
 	material.roughness_texture_channel = BaseMaterial3D.TEXTURE_CHANNEL_GREEN
 	material.roughness = 0.6

@@ -9,8 +9,8 @@ GDDraw 0.5.0 is a Godot editor plugin for layered 2D artwork and multi-object te
 - Layered 2D drawings with Paint, Material, editable Text, and editable Gradient layers, nested groups, and editable project files.
 - Reusable color palettes with standard HEX saving and RGB/RGBA export.
 - PNG sprites and texture assets stored directly in the Godot project.
-- Color texture edits and six-channel material painting on supported `MeshInstance3D` and CSG surfaces.
-- Reusable Godot materials with Albedo, Roughness, Metallic, Normal, AO, and Height textures, optional parallax, and supported vertex displacement.
+- Color texture edits and seven-channel material painting, including self-lit Emission, on supported `MeshInstance3D` and CSG surfaces.
+- Reusable Godot materials with Albedo, Roughness, Metallic, Normal, AO, Height, and Emission textures, optional parallax, and supported vertex displacement.
 - Coordinated 3D painting sessions containing several objects, materials, and textures from one Scene hierarchy.
 - Textured `Sprite2D` and supported CSG nodes created through editor-aware workflows with undo and redo.
 
@@ -21,6 +21,12 @@ See [What's New](whats-new.md) for the latest changes and highlights from earlie
 New users should begin with [Getting Started](getting-started.md), then read [Interface](interface.md) and [Tools](tools.md).
 
 For layered artwork, continue with [Layers](layers.md), [Gradients](gradients.md), and [Palettes](palettes.md). Start with [Materials](materials.md) to import a texture set, paint coverage, adjust its appearance, and export a material. For continuous painting across model textures, see [Painting in 3D](3d-painting.md). Arrange tabs and splits using [Interface](interface.md).
+
+## Finding a topic
+
+Click a page name in the left navigation to open its overview. Expand the arrow beside a page to browse its sections; for example, **Tools > Selection > Capture a desktop region** opens the desktop snipping instructions directly. Subsections start collapsed and expand further where a topic has its own sections.
+
+**Filter documentation** searches page names and subsection titles, reveals matching branches, and keeps their parents visible. Clearing the filter restores the previous collapsed state. The breadcrumb identifies the current topic, and Back/Forward revisit pages and sections. Links to a specific section also jump directly to that heading.
 
 ## Compatibility
 

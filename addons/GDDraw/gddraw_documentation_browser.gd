@@ -14,6 +14,14 @@ var _manifest: Dictionary = {}
 var _pages: Dictionary = {}
 var _page_order := PackedStringArray()
 var _current_page := ""
+var _current_anchor := ""
+var _page_blocks: Dictionary = {}
+var _page_markdown: Dictionary = {}
+var _page_headings: Dictionary = {}
+var _anchor_characters: Dictionary = {}
+var _navigation_items: Dictionary = {}
+var _navigation_collapsed: Dictionary = {}
+var _scroll_serial := 0
 var _history := PackedStringArray()
 var _history_index := -1
 var _rebuilding_navigation := false
@@ -45,18 +53,24 @@ func configure(manifest_path := DEFAULT_MANIFEST_PATH) -> void:
 func open_documentation(page_path := "index.md") -> void:
 	if _pages.is_empty():
 		_load_manifest()
-	var resolved := _normalize_page_path(page_path)
+	var destination := _location_parts(page_path)
+	var resolved: String = destination.page
 	if not _pages.has(resolved):
 		resolved = _normalize_page_path(str(_manifest.get("home", "index.md")))
+		destination.anchor = ""
 	if not _pages.has(resolved) and not _page_order.is_empty():
 		resolved = _page_order[0]
 	if not resolved.is_empty():
-		_show_page(resolved, true)
+		_show_page(_location(resolved, destination.anchor), true)
 	popup_centered_clamped(Vector2i(960, 660), 0.9)
 
 
 func get_current_page_path() -> String:
 	return _current_page
+
+
+func get_current_section_anchor() -> String:
+	return _current_anchor
 
 
 func get_page_count() -> int:
@@ -110,6 +124,8 @@ func _build_interface() -> void:
 	_breadcrumb.text = "GDDraw Documentation"
 	_breadcrumb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_breadcrumb.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_breadcrumb.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_breadcrumb.clip_text = true
 	_breadcrumb.add_theme_color_override("font_color", Color("#C9CDD2"))
 	toolbar.add_child(_breadcrumb)
 
@@ -131,7 +147,7 @@ func _build_interface() -> void:
 	_filter_field = LineEdit.new()
 	_filter_field.placeholder_text = "Filter documentation"
 	_filter_field.clear_button_enabled = true
-	_filter_field.tooltip_text = "Filter documentation page titles"
+	_filter_field.tooltip_text = "Filter documentation pages and subsections"
 	_filter_field.text_changed.connect(_on_filter_changed)
 	navigation_column.add_child(_filter_field)
 
@@ -141,6 +157,7 @@ func _build_interface() -> void:
 	_navigation_tree.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_navigation_tree.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_navigation_tree.item_selected.connect(_on_navigation_item_selected)
+	_navigation_tree.item_collapsed.connect(_on_navigation_item_collapsed)
 	navigation_column.add_child(_navigation_tree)
 
 	var content_panel := PanelContainer.new()
@@ -149,10 +166,10 @@ func _build_interface() -> void:
 	split.add_child(content_panel)
 
 	var content_margin := MarginContainer.new()
-	content_margin.add_theme_constant_override("margin_left", 18)
-	content_margin.add_theme_constant_override("margin_top", 12)
-	content_margin.add_theme_constant_override("margin_right", 18)
-	content_margin.add_theme_constant_override("margin_bottom", 12)
+	content_margin.add_theme_constant_override("margin_left", 24)
+	content_margin.add_theme_constant_override("margin_top", 20)
+	content_margin.add_theme_constant_override("margin_right", 24)
+	content_margin.add_theme_constant_override("margin_bottom", 20)
 	content_panel.add_child(content_margin)
 
 	_content = RichTextLabel.new()
@@ -162,6 +179,7 @@ func _build_interface() -> void:
 	_content.scroll_active = true
 	_content.selection_enabled = true
 	_content.context_menu_enabled = true
+	_content.add_theme_constant_override("line_separation", 3)
 	_content.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_content.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_content.meta_clicked.connect(_on_content_meta_clicked)
@@ -177,8 +195,12 @@ func _build_interface() -> void:
 
 
 func _load_manifest() -> void:
+	_scroll_serial += 1
 	_manifest.clear()
 	_pages.clear()
+	_page_blocks.clear()
+	_page_markdown.clear()
+	_page_headings.clear()
 	_page_order = PackedStringArray()
 	if not FileAccess.file_exists(_manifest_path):
 		_show_load_error("Missing documentation manifest: %s" % _manifest_path)
@@ -203,12 +225,40 @@ func _load_manifest() -> void:
 			page["section"] = str(section.get("title", "Documentation"))
 			_pages[page_path] = page
 			_page_order.push_back(page_path)
+			var source_path := DOCUMENTATION_ROOT + page_path
+			_index_page(page_path, FileAccess.get_file_as_string(source_path) if FileAccess.file_exists(source_path) else "")
 	_rebuild_navigation()
 	_empty_message.visible = _pages.is_empty()
 	_content.visible = not _pages.is_empty()
 
 
+func _index_page(page_path: String, markdown: String) -> void:
+	_page_markdown[page_path] = markdown
+	_page_blocks.erase(page_path)
+	var blocks := _markdown_blocks(markdown, true)
+	var headings: Array[Dictionary] = []
+	var parents: Array[Dictionary] = []
+	for block in blocks:
+		if not block.has("heading"): continue
+		var heading: Dictionary = block.heading.duplicate()
+		if heading.level == 1:
+			parents.clear()
+			continue
+		while not parents.is_empty() and parents.back().level >= heading.level: parents.pop_back()
+		heading["parent"] = "" if parents.is_empty() else parents.back().anchor
+		var trail: PackedStringArray = PackedStringArray() if parents.is_empty() else parents.back().trail.duplicate()
+		trail.append(heading.title)
+		heading["trail"] = trail
+		heading["search"] = " ".join(trail)
+		parents.append(heading)
+		headings.append(heading)
+	_page_headings[page_path] = headings
+
+
 func _show_load_error(message: String) -> void:
+	_scroll_serial += 1
+	_navigation_items.clear()
+	_anchor_characters.clear()
 	if _navigation_tree:
 		_navigation_tree.clear()
 	if _content:
@@ -224,6 +274,7 @@ func _rebuild_navigation(filter_text := "") -> void:
 		return
 	_rebuilding_navigation = true
 	_navigation_tree.clear()
+	_navigation_items.clear()
 	var root := _navigation_tree.create_item()
 	var normalized_filter := filter_text.strip_edges().to_lower()
 	for section_value in _manifest.get("sections", []):
@@ -236,8 +287,12 @@ func _rebuild_navigation(filter_text := "") -> void:
 				continue
 			var page: Dictionary = page_value
 			var page_path := _normalize_page_path(str(page.get("path", "")))
-			var searchable := "%s %s %s" % [str(page.get("title", "")), page_path, str(section.get("title", ""))]
-			if normalized_filter.is_empty() or searchable.to_lower().contains(normalized_filter):
+			var searchable := "%s %s %s %s" % [str(page.get("title", "")), page_path, str(section.get("title", "")), str(page.get("description", ""))]
+			var page_matches := normalized_filter.is_empty() or searchable.to_lower().contains(normalized_filter)
+			var visible_headings := _matching_headings(page_path, normalized_filter, page_matches)
+			if page_matches or not visible_headings.is_empty():
+				page = page.duplicate()
+				page["visible_headings"] = visible_headings
 				matching_pages.push_back(page)
 		if matching_pages.is_empty():
 			continue
@@ -251,10 +306,45 @@ func _rebuild_navigation(filter_text := "") -> void:
 			page_item.set_text(0, str(page.get("title", page_path.get_file().get_basename())))
 			page_item.set_tooltip_text(0, str(page.get("description", page_item.get_text(0))))
 			page_item.set_metadata(0, page_path)
-			if page_path == _current_page:
-				page_item.select(0)
+			_navigation_items[page_path] = page_item
+			for heading in _page_headings.get(page_path, []):
+				if not page.visible_headings.has(heading.anchor): continue
+				var parent: TreeItem = _navigation_items.get(_location(page_path, heading.parent), page_item)
+				var heading_item := _navigation_tree.create_item(parent)
+				heading_item.set_text(0, heading.title)
+				heading_item.set_tooltip_text(0, "%s › %s" % [page_item.get_text(0), " › ".join(heading.trail)])
+				var destination := _location(page_path, heading.anchor)
+				heading_item.set_metadata(0, destination)
+				_navigation_items[destination] = heading_item
+				heading_item.collapsed = bool(_navigation_collapsed.get(destination, true)) if normalized_filter.is_empty() else false
+			page_item.collapsed = bool(_navigation_collapsed.get(page_path, true)) if normalized_filter.is_empty() else false
 		section_item.collapsed = false
+	var selected: TreeItem = _navigation_items.get(_location(_current_page, _current_anchor), _navigation_items.get(_current_page))
+	if selected: selected.select(0)
+	if root.get_first_child() == null and not normalized_filter.is_empty():
+		var empty := _navigation_tree.create_item(root)
+		empty.set_text(0, "No matching topics")
+		empty.set_selectable(0, false)
 	_rebuilding_navigation = false
+
+
+func _matching_headings(page_path: String, filter_text: String, page_matches: bool) -> Dictionary:
+	var visible := {}
+	var parents := {}
+	for heading in _page_headings.get(page_path, []):
+		parents[heading.anchor] = heading.parent
+		if page_matches or str(heading.search).to_lower().contains(filter_text):
+			var anchor: String = heading.anchor
+			while not anchor.is_empty():
+				visible[anchor] = true
+				anchor = str(parents.get(anchor, ""))
+	return visible
+
+
+func _on_navigation_item_collapsed(item: TreeItem) -> void:
+	if _rebuilding_navigation or not _filter_field.text.strip_edges().is_empty(): return
+	var destination = item.get_metadata(0)
+	if destination is String: _navigation_collapsed[destination] = item.collapsed
 
 
 func _on_filter_changed(filter_text: String) -> void:
@@ -273,7 +363,8 @@ func _on_navigation_item_selected() -> void:
 
 
 func _show_page(page_path: String, add_to_history: bool) -> void:
-	var normalized := _normalize_page_path(page_path)
+	var destination := _location_parts(page_path)
+	var normalized: String = destination.page
 	if not _pages.has(normalized):
 		return
 	var absolute_path := DOCUMENTATION_ROOT + normalized
@@ -281,37 +372,72 @@ func _show_page(page_path: String, add_to_history: bool) -> void:
 		_show_load_error("Missing documentation page: %s" % absolute_path)
 		return
 	_current_page = normalized
+	_current_anchor = ""
+	for heading in _page_headings.get(normalized, []):
+		if heading.anchor == destination.anchor:
+			_current_anchor = destination.anchor
+			break
 	var page: Dictionary = _pages[normalized]
 	_breadcrumb.text = "%s  ›  %s" % [str(page.get("section", "Documentation")), str(page.get("title", normalized.get_file().get_basename()))]
+	for heading in _page_headings.get(normalized, []):
+		if heading.anchor == _current_anchor:
+			_breadcrumb.text += "  ›  " + "  ›  ".join(heading.trail)
+			break
+	_breadcrumb.tooltip_text = _breadcrumb.text
 	_content.visible = true
 	_empty_message.visible = false
-	_content.text = _markdown_to_bbcode(FileAccess.get_file_as_string(absolute_path))
+	_content.clear()
+	_anchor_characters.clear()
+	if not _page_blocks.has(normalized):
+		_page_blocks[normalized] = _markdown_blocks(str(_page_markdown.get(normalized, "")))
+	for block in _page_blocks.get(normalized, []):
+		if block.has("heading"):
+			_anchor_characters[block.heading.anchor] = _content.get_total_character_count()
+		_content.append_text(block.text)
 	_content.scroll_to_line(0)
-	if add_to_history:
+	_scroll_serial += 1
+	_scroll_to_section_after_layout(_scroll_serial)
+	var location := _location(normalized, _current_anchor)
+	if add_to_history and (_history_index < 0 or _history[_history_index] != location):
 		while _history.size() - 1 > _history_index:
 			_history.remove_at(_history.size() - 1)
-		if _history.is_empty() or _history[_history.size() - 1] != normalized:
-			_history.push_back(normalized)
+		_history.push_back(location)
 		_history_index = _history.size() - 1
 	_update_history_buttons()
-	_select_navigation_page(normalized)
+	_select_navigation_page(location)
+
+
+func _scroll_to_section_after_layout(serial: int) -> void:
+	# Popup sizing and wrapped table cells settle after the first layout pass.
+	for pass_index in 2:
+		await get_tree().process_frame
+		if serial != _scroll_serial: return
+		if _current_anchor.is_empty():
+			_content.scroll_to_line(0)
+		elif _anchor_characters.has(_current_anchor):
+			var paragraph := _content.get_character_paragraph(int(_anchor_characters[_current_anchor]))
+			if paragraph >= 0: _content.scroll_to_paragraph(paragraph)
 
 
 func _select_navigation_page(page_path: String) -> void:
 	if not _navigation_tree:
 		return
-	var item := _navigation_tree.get_root().get_first_child() if _navigation_tree.get_root() else null
-	while item:
-		var page_item := item.get_first_child()
-		while page_item:
-			if str(page_item.get_metadata(0)) == page_path:
-				_rebuilding_navigation = true
-				page_item.select(0)
-				_navigation_tree.scroll_to_item(page_item)
-				_rebuilding_navigation = false
-				return
-			page_item = page_item.get_next()
-		item = item.get_next()
+	if not _navigation_items.has(page_path) and not _filter_field.text.is_empty():
+		_filter_field.clear()
+		_rebuild_navigation()
+	var item: TreeItem = _navigation_items.get(page_path)
+	if not item: return
+	_rebuilding_navigation = true
+	_navigation_tree.deselect_all()
+	item.select(0)
+	var parent := item.get_parent()
+	while parent and parent != _navigation_tree.get_root():
+		parent.collapsed = false
+		var destination = parent.get_metadata(0)
+		if destination is String and _filter_field.text.is_empty(): _navigation_collapsed[destination] = false
+		parent = parent.get_parent()
+	_navigation_tree.scroll_to_item(item)
+	_rebuilding_navigation = false
 
 
 func _navigate_history(direction: int) -> void:
@@ -334,11 +460,18 @@ func _on_content_meta_clicked(meta: Variant) -> void:
 	if target.begins_with("http://") or target.begins_with("https://"):
 		OS.shell_open(target)
 		return
-	var page_path := target.get_slice("#", 0)
-	if page_path.begins_with("./"):
-		page_path = page_path.trim_prefix("./")
-	if _pages.has(_normalize_page_path(page_path)):
-		_show_page(page_path, true)
+	if _pages.has(_location_parts(target).page): _show_page(target, true)
+
+
+func _location(page_path: String, anchor: String) -> String:
+	return page_path if anchor.is_empty() else page_path + "#" + anchor
+
+
+func _location_parts(target: String) -> Dictionary:
+	var parts := target.strip_edges().split("#", true, 1)
+	var page := _normalize_page_path(parts[0])
+	if page.is_empty() and target.begins_with("#"): page = _current_page
+	return {"page": page, "anchor": parts[1].uri_decode() if parts.size() > 1 else ""}
 
 
 func _normalize_page_path(page_path: String) -> String:
@@ -354,44 +487,100 @@ func _normalize_page_path(page_path: String) -> String:
 
 func _markdown_to_bbcode(markdown: String) -> String:
 	var output := PackedStringArray()
-	var in_code_block := false
+	for block in _markdown_blocks(markdown): output.push_back(block.text)
+	return "".join(output)
+
+
+func _markdown_blocks(markdown: String, outline_only := false) -> Array[Dictionary]:
+	var output: Array[Dictionary] = []
+	var code_fence := ""
 	var code_lines := PackedStringArray()
+	var used_anchors := {}
+	var skip_heading_spacer := false
 	for raw_line in markdown.replace("\r\n", "\n").split("\n"):
 		var line := str(raw_line)
-		if line.strip_edges().begins_with("```"):
-			if in_code_block:
-				output.push_back("[bgcolor=#202328][color=%s]%s[/color][/bgcolor]\n" % [CODE_COLOR, _escape_bbcode("\n".join(code_lines))])
-				code_lines = PackedStringArray()
-			in_code_block = not in_code_block
-			continue
-		if in_code_block:
-			code_lines.push_back(line)
-			continue
 		var stripped := line.strip_edges()
-		if stripped.is_empty():
-			output.push_back("\n")
-		elif stripped.begins_with("#### "):
-			output.push_back("[font_size=16][b]%s[/b][/font_size]\n" % _inline_markdown_to_bbcode(stripped.trim_prefix("#### ")))
-		elif stripped.begins_with("### "):
-			output.push_back("[font_size=18][b][color=%s]%s[/color][/b][/font_size]\n" % [ACCENT_COLOR, _inline_markdown_to_bbcode(stripped.trim_prefix("### "))])
-		elif stripped.begins_with("## "):
-			output.push_back("\n[font_size=21][b]%s[/b][/font_size]\n[color=#50555C]────────────────────────────────────────[/color]\n" % _inline_markdown_to_bbcode(stripped.trim_prefix("## ")))
-		elif stripped.begins_with("# "):
-			output.push_back("[font_size=26][b]%s[/b][/font_size]\n[color=%s]%s[/color]\n" % [_inline_markdown_to_bbcode(stripped.trim_prefix("# ")), ACCENT_COLOR, "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"])
+		if skip_heading_spacer:
+			skip_heading_spacer = false
+			if stripped.is_empty(): continue
+		var fence := stripped.left(3) if stripped.begins_with("```") or stripped.begins_with("~~~") else ""
+		if not fence.is_empty() and (code_fence.is_empty() or fence == code_fence):
+			if not code_fence.is_empty() and not outline_only:
+				output.push_back({"text": "[bgcolor=#202328][color=%s]%s[/color][/bgcolor]\n" % [CODE_COLOR, _escape_bbcode("\n".join(code_lines))]})
+				code_lines = PackedStringArray()
+			code_fence = fence if code_fence.is_empty() else ""
+			continue
+		if not code_fence.is_empty():
+			if not outline_only: code_lines.push_back(line)
+			continue
+		var heading := _markdown_heading(stripped, used_anchors)
+		if outline_only:
+			if not heading.is_empty(): output.push_back({"heading": heading})
+			continue
+		var bbcode := ""
+		if not heading.is_empty():
+			var title := _inline_markdown_to_bbcode(heading.markdown)
+			# Non-shrinking cells keep short section bars and title dividers at
+			# the full reading width, including after the sidebar is resized.
+			match int(heading.level):
+				1: bbcode = "[font_size=32][b][color=#EEF3FA]%s[/color][/b][/font_size]\n[font_size=1][table=1][cell expand=1 shrink=false bg=%s padding=0,0,0,0][font_size=2] [/font_size][/cell][/table]\n[/font_size]" % [title, ACCENT_COLOR]
+				2: bbcode = "[font_size=1][table=1][cell expand=1 shrink=false bg=#29323D border=#3C4C60 padding=14,10,14,10][center][font_size=21][b]%s[/b][/font_size][/center][/cell][/table]\n[/font_size]" % title
+				3: bbcode = "\n[font_size=18][b][color=%s]%s[/color][/b][/font_size]\n" % [ACCENT_COLOR, title]
+				4, 5, 6: bbcode = "[font_size=16][b]%s[/b][/font_size]\n" % title
+			# Tables have their own compact paragraph break. Avoid doubling it
+			# with Markdown's heading spacer, keeping section anchors distinct.
+			skip_heading_spacer = heading.level <= 2
+			output.push_back({"text": bbcode, "heading": heading})
+			continue
+		elif stripped.is_empty():
+			bbcode = "\n"
 		elif stripped.begins_with("> "):
-			output.push_back("[indent][color=%s]▌ %s[/color][/indent]\n" % [CALLOUT_COLOR, _inline_markdown_to_bbcode(stripped.trim_prefix("> "))])
+			bbcode = "[indent][color=%s]▌ %s[/color][/indent]\n" % [CALLOUT_COLOR, _inline_markdown_to_bbcode(stripped.trim_prefix("> "))]
 		elif stripped.begins_with("- "):
-			output.push_back("[indent]• %s[/indent]\n" % _inline_markdown_to_bbcode(stripped.trim_prefix("- ")))
+			bbcode = _list_item_bbcode("•", stripped.trim_prefix("- "))
 		elif _is_numbered_list_line(stripped):
 			var separator := stripped.find(". ")
-			output.push_back("[indent]%s. %s[/indent]\n" % [stripped.left(separator), _inline_markdown_to_bbcode(stripped.substr(separator + 2))])
+			bbcode = _list_item_bbcode(stripped.left(separator) + ".", stripped.substr(separator + 2))
 		elif stripped == "---":
-			output.push_back("[color=#50555C]────────────────────────────────────────[/color]\n")
+			bbcode = "[color=#50555C]────────────────────────────────────────[/color]\n"
 		else:
-			output.push_back("%s\n" % _inline_markdown_to_bbcode(stripped))
-	if in_code_block and not code_lines.is_empty():
-		output.push_back("[bgcolor=#202328][color=%s]%s[/color][/bgcolor]\n" % [CODE_COLOR, _escape_bbcode("\n".join(code_lines))])
-	return "".join(output)
+			bbcode = "%s\n" % _inline_markdown_to_bbcode(stripped)
+		output.push_back({"text": bbcode})
+	if not code_fence.is_empty() and not code_lines.is_empty():
+		output.push_back({"text": "[bgcolor=#202328][color=%s]%s[/color][/bgcolor]\n" % [CODE_COLOR, _escape_bbcode("\n".join(code_lines))]})
+	return output
+
+
+func _markdown_heading(line: String, used_anchors: Dictionary) -> Dictionary:
+	var level := 0
+	while level < line.length() and line[level] == "#": level += 1
+	if level < 1 or level > 6 or level >= line.length() or line[level] != " ": return {}
+	var closing := RegEx.new()
+	closing.compile("\\s+#+\\s*$")
+	var markdown := closing.sub(line.substr(level + 1), "").strip_edges()
+	if markdown.is_empty(): return {}
+	var links := RegEx.new()
+	links.compile("!?\\[([^\\]]*)\\]\\([^)]*\\)")
+	var title := links.sub(markdown, "$1", true).replace("**", "").replace("*", "").replace("`", "")
+	var punctuation := RegEx.new()
+	punctuation.compile("[^\\p{L}\\p{N}_\\-\\s]")
+	var whitespace := RegEx.new()
+	whitespace.compile("\\s+")
+	var base := whitespace.sub(punctuation.sub(title.to_lower(), "", true).strip_edges(), "-", true)
+	if base.is_empty(): base = "section"
+	var anchor := base
+	var suffix := 0
+	while used_anchors.has(anchor):
+		suffix += 1
+		anchor = "%s-%d" % [base, suffix]
+	used_anchors[anchor] = true
+	return {"level": level, "title": title, "anchor": anchor, "markdown": markdown}
+
+
+func _list_item_bbcode(marker: String, text: String) -> String:
+	# Separate marker and body so wrapped lines align with the text. Cell padding
+	# gives each item breathing room without inserting empty list entries.
+	return "[table=2][cell padding=0,0,8,10][color=%s]%s[/color][/cell][cell expand=1 padding=0,0,0,10]%s[/cell][/table]\n" % [ACCENT_COLOR, marker, _inline_markdown_to_bbcode(text)]
 
 
 func _is_numbered_list_line(line: String) -> bool:

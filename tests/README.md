@@ -18,6 +18,11 @@ disposable project containing `addons/GDDraw/` and `tests/` for tests that write
 fixtures or change project settings. Keep that project's cache separate from an
 open editor, especially when checking multiple Godot versions.
 
+`test_layer_workflows.gd` includes 3D Layers-selection regressions for parent
+objects, multi-material meshes, shared-texture branches, gizmo positioning,
+Target Lock, and undo isolation. Pass `-- --3d-selection-only` to run those
+checks independently, including in headless mode.
+
 `test_documentation.gd` verifies the packaged manual, Help/upgrade routes, and
 Markdown rendering. It also checks generated heading trees, nested and duplicate
 topics, fenced-code exclusions, subsection filtering, collapse-state restoration,

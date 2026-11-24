@@ -17,7 +17,7 @@ Both color controls support alpha. Transparent colors can therefore paint, fill,
 
 ## Color and Material modes
 
-Brush, Eraser, and Paint Bucket share a **Color / Material** switch. Color edits ordinary pixel artwork. Material paints shared coverage for Albedo, Roughness, Metallic, Normal, AO, Height, and Emission from the selected library source.
+Brush, Eraser, and Paint Bucket share a **Color / Material** button group. Click either option to select it; the highlighted button shows the active painting mode. Color edits ordinary pixel artwork. Material paints shared coverage for Albedo, Roughness, Metallic, Normal, AO, Height, and Emission from the selected library source.
 
 Selecting a material tile enables Material mode. Choosing a palette or recent color returns to Color mode and retains the material for later use. **Strength** in Material mode controls coverage as a percentage; foreground color and alpha do not tint or fade the material stroke. Use its **Albedo tint** quick adjustment where an Albedo texture is available.
 
@@ -31,7 +31,7 @@ The Brush paints the foreground color in Color mode, or material coverage in Mat
 
 - **Size** controls the footprint in image pixels.
 - **Square or Circle head** selects the footprint shape.
-- **AA / Pixel** switches between antialiased soft coverage and crisp pixel coverage.
+- **Pixel / AA** buttons select crisp pixel coverage or antialiased soft coverage. AA enables the Hardness control for brush softness.
 - **Hardness** adjusts the falloff of an antialiased brush.
 - **Touch Pixels** includes every texture pixel touched by the brush footprint.
 - **Stroke Overlap** allows repeated passes within one continuous stroke to build additional color. Disable it for consistent one-pass stroke opacity.

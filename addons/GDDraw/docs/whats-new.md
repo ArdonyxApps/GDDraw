@@ -12,7 +12,7 @@ Paint complete materials, including self-lit emissive details, in 2D and on comp
 - **Emission painting:** add self-lit scales, signs, and screens with maps, color, and strength. Preview emission alongside the other channels; HDR brightness survives saves and material exports. Older materials keep emission off by default. See [Materials](materials.md) for controls and scene-glow setup.
 - Paint across compatible objects and repeating UV boundaries while retaining imported tint and surface settings. Shared Albedo textures can have separate stacks when surface settings differ.
 - Double-click a material or choose **Quick adjustments** for available tint, placement, repeat, parallax, and surface displacement. Apply/Cancel, changed-value indicators, tile settings badges, and **Reset Material** manage adjustments without changing the library asset.
-- Preview assigned channels with shared zoom, pan, and fit controls. Thumbnails show authored displacement; aligned controls and clearer sections improve editing. New materials and re-imports clear stale previews.
+- Preview assigned channels with shared zoom, pan, and fit controls. Thumbnails show authored displacement; aligned controls and clearer sections improve editing. Compact **Color / Material** and **Pixel / AA** buttons highlight the active modes. New materials and re-imports clear stale previews.
 - Save editable artwork in `.gddraw`; export channel textures and a reusable Godot material, or **Export & Assign** to 3D objects. Later saves can update existing paths and reuse unchanged outputs. PNG exports contain flattened Albedo only.
 
 See [Materials](materials.md) for painting, adjustments, and export.
@@ -49,6 +49,7 @@ See [Desktop capture](tools.md#capture-a-desktop-region) and [Image clipboard](t
 ### Bug fixes
 
 - Fixed Layers controls: lock/visibility stay aligned with long names, **Delete** stays inside its toolbar, and row/toolbar lock states stay synchronized. Visibility, disclosure, and drag actions avoid accidental renaming.
+- Fixed the 3D preview gizmo staying on the previous object after selecting another object in Layers. It now follows selection immediately, including parents with multiple material surfaces and objects sharing a texture.
 - Fixed keyboard focus handling: GDDraw no longer intercepts copy/paste, duplication, file commands, or text editing while Godot's Scene tree, 3D viewport, Inspector, or another control has focus. Hovering GDDraw does not override another control's keyboard focus.
 - Fixed hidden or captured cursors surviving import/rescan dialogs and focus changes. Interrupted navigation releases the pointer so Godot's main editor stays usable without an extra right-click or switching applications.
 - Undo and redo retain the material you are browsing, including its quick-setting drafts and preview navigation, while restoring painted marks and layer values.

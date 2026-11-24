@@ -26,6 +26,3 @@ transform = Transform3D(0.3816651, 0, 0.9243008, 0, 1, 0, -0.9243008, 0, 0.38166
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 3.706599, 0.8208618, -0.4840231)
 mesh = SubResource("BoxMesh_1gcmh")
 surface_material_override/0 = ExtResource("4_ild75")
-
-[node name="upload4" parent="." unique_id=1198203425 instance=ExtResource("3_natfl")]
-transform = Transform3D(0.3816651, 0, 0.9243008, 0, 1, 0, -0.9243008, 0, 0.3816651, -0.8574164, 0.058021367, -0.9673788)

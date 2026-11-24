@@ -14,6 +14,7 @@ const ModelDrop := preload("res://addons/GDDraw/gddraw_model_drop.gd")
 const PrimitiveCreator := preload("res://addons/GDDraw/editor_integration/gddraw_primitive_creator.gd")
 const PrimitiveDialog := preload("res://addons/GDDraw/gddraw_primitive_dialog.gd")
 const PointerInput := preload("res://addons/GDDraw/gddraw_pointer_input.gd")
+const SegmentedControl := preload("res://addons/GDDraw/gddraw_segmented_control.gd")
 var _tool_limits := ToolLimits.new()
 var _tool_limit_fields := {}
 
@@ -681,13 +682,11 @@ var _canvas_3d_host: Control
 var _canvas: Control
 var _palette_panel: VBoxContainer
 var _material_panel: MaterialPanel
-var _material_mode_button: CheckButton
+var _material_mode_selector: SegmentedControl
 var _material_mode_control: HBoxContainer
 var _material_strength_control: HBoxContainer
 var _material_strength: SpinBox
 var _material_strength_separator: Control
-var _material_color_label: Label
-var _material_paint_label: Label
 var _material_location: LineEdit
 var _material_mode := false
 var _material_channel: StringName = &"albedo"
@@ -925,10 +924,7 @@ var _brush_hardness: SpinBox
 var _alpha_lock: CheckBox
 var _brush_head: OptionButton
 var _brush_head_separator: Control
-var _pixel_perfect_mode: HBoxContainer
-var _pixel_perfect_aa_label: Label
-var _pixel_perfect: CheckButton
-var _pixel_perfect_pixel_label: Label
+var _pixel_perfect_mode: SegmentedControl
 var _tool_brush_hardness_label: Label
 var _tool_brush_hardness: SpinBox
 var _brush_touch_pixels: CheckBox
@@ -1810,7 +1806,10 @@ func _select_paint_layer(
 	if not target or not target.select_layer(layer_id):
 		return false
 	var use_fast_3d_switch := false
-	if previous_target_id != target_id and not fast_3d_binding_key.is_empty():
+	if not fast_3d_binding_key.is_empty() and (
+		previous_target_id != target_id
+		or (_paint_3d_mesh and str(_paint_3d_mesh.get_meta("gddraw_binding_key", "")) != fast_3d_binding_key)
+	):
 		use_fast_3d_switch = _promote_cached_3d_preview(target_id, fast_3d_binding_key)
 		if use_fast_3d_switch:
 			_active_3d_binding_key = fast_3d_binding_key
@@ -2780,16 +2779,13 @@ func _build_options_bar() -> void:
 	options_bar.add_child(_brush_options)
 	_material_mode_control = HBoxContainer.new()
 	_material_mode_control.add_theme_constant_override("separation", 0)
-	_material_color_label = Label.new()
-	_material_color_label.text = "Color"
-	_material_mode_control.add_child(_material_color_label)
-	_material_mode_button = CheckButton.new()
-	_material_mode_button.tooltip_text = "Switch between Color and Material painting"
-	_material_mode_button.toggled.connect(_set_material_mode)
-	_material_mode_control.add_child(_material_mode_button)
-	_material_paint_label = Label.new()
-	_material_paint_label.text = "Material"
-	_material_mode_control.add_child(_material_paint_label)
+	_material_mode_selector = SegmentedControl.new()
+	_material_mode_selector.name = "Painting Mode"
+	_material_mode_selector.add_option("Color", "Paint ordinary pixel colors")
+	_material_mode_selector.add_option("Material", "Paint the selected material's surface channels together")
+	_material_mode_selector.select(1 if _material_mode else 0)
+	_material_mode_selector.selection_changed.connect(func(index: int): _set_material_mode(index == 1))
+	_material_mode_control.add_child(_material_mode_selector)
 	var mode_separator := VSeparator.new()
 	mode_separator.custom_minimum_size.x = 12
 	_material_mode_control.add_child(mode_separator)
@@ -2901,28 +2897,13 @@ func _build_options_bar() -> void:
 	_brush_head_separator = _add_tool_options_separator(_brush_options, "Brush Head Separator")
 	_brush_head_separator.visible = false
 
-	_pixel_perfect_mode = HBoxContainer.new()
-	_pixel_perfect_mode.add_theme_constant_override("separation", 0)
-	_pixel_perfect_mode.tooltip_text = "Switch between antialiased soft edges and crisp pixel-perfect brush coverage"
+	_pixel_perfect_mode = SegmentedControl.new()
+	_pixel_perfect_mode.name = "Brush Edges"
+	_pixel_perfect_mode.add_option("Pixel", "Paint crisp pixel-perfect brush coverage")
+	_pixel_perfect_mode.add_option("AA", "Paint smooth antialiased edges; Hardness controls brush softness")
+	_pixel_perfect_mode.selection_changed.connect(_on_brush_mode_selected)
 	_brush_options.add_child(_pixel_perfect_mode)
 	_pixel_perfect_mode.visible = false
-
-	_pixel_perfect_aa_label = Label.new()
-	_pixel_perfect_aa_label.text = "AA"
-	_pixel_perfect_aa_label.tooltip_text = _pixel_perfect_mode.tooltip_text
-	_pixel_perfect_mode.add_child(_pixel_perfect_aa_label)
-
-	_pixel_perfect = CheckButton.new()
-	_pixel_perfect.button_pressed = true
-	_pixel_perfect.tooltip_text = _pixel_perfect_mode.tooltip_text
-	_pixel_perfect.toggled.connect(_on_pixel_perfect_toggled)
-	_pixel_perfect_mode.add_child(_pixel_perfect)
-
-	_pixel_perfect_pixel_label = Label.new()
-	_pixel_perfect_pixel_label.text = "Pixel"
-	_pixel_perfect_pixel_label.tooltip_text = _pixel_perfect_mode.tooltip_text
-	_pixel_perfect_mode.add_child(_pixel_perfect_pixel_label)
-	_update_pixel_perfect_mode_colors(true)
 
 	_tool_brush_hardness_label = Label.new()
 	_tool_brush_hardness_label.text = "Hardness"
@@ -4632,20 +4613,21 @@ func _apply_layers_tree_selection(context: Dictionary) -> void:
 	if kind == "paint":
 		var selected_node_id := str(context.get("node_id", ""))
 		var active_target = _layer_session.get_active_target()
+		var paint_binding_key := ""
+		if _texture_3d_layer_coordinator:
+			var paint_binding: Dictionary = _get_3d_binding_for_target_group(
+				target.target_id,
+				str(context.get("group_id", ""))
+			)
+			paint_binding_key = str(paint_binding.get("binding_key", ""))
 		var changing_layer: bool = (
 			active_target == null
 			or active_target.target_id != target.target_id
 			or active_target.selected_layer_id != selected_node_id
+			or (not paint_binding_key.is_empty() and paint_binding_key != _active_3d_binding_key)
 		)
 		if changing_layer:
 			_prepare_layer_operation()
-			var paint_binding_key := ""
-			if _texture_3d_layer_coordinator:
-				var paint_binding: Dictionary = _get_3d_binding_for_target_group(
-					target.target_id,
-					str(context.get("group_id", ""))
-				)
-				paint_binding_key = str(paint_binding.get("binding_key", ""))
 			_select_paint_layer(target.target_id, selected_node_id, true, paint_binding_key)
 		elif target.find_node(selected_node_id).is_gradient_layer():
 			_select_tool(GDDrawCanvasControl.ToolMode.GRADIENT, false)
@@ -11116,8 +11098,8 @@ func _apply_brush_preset(preset: Dictionary, preset_name: String) -> void:
 		_brush_head.select(head_value)
 	if _brush_touch_pixels:
 		_brush_touch_pixels.set_pressed_no_signal(touch_enabled)
-	if _pixel_perfect:
-		_pixel_perfect.set_pressed_no_signal(pixel_enabled)
+	if _pixel_perfect_mode:
+		_pixel_perfect_mode.select(0 if pixel_enabled else 1)
 	if _brush_hardness:
 		_brush_hardness.set_value_no_signal(hardness_value)
 	if _tool_brush_hardness:
@@ -11169,32 +11151,19 @@ func _sync_brush_mode_controls() -> void:
 	var is_stroke_tool := tool == GDDrawCanvasControl.ToolMode.BRUSH or tool == GDDrawCanvasControl.ToolMode.ERASER
 	if _brush_mode_selector:
 		_brush_mode_selector.select(0 if pixel_perfect_enabled else 1)
-	if _pixel_perfect:
-		_pixel_perfect.set_pressed_no_signal(pixel_perfect_enabled)
+	if _pixel_perfect_mode:
+		_pixel_perfect_mode.select(0 if pixel_perfect_enabled else 1)
 	var hardness_value := int(roundf(_canvas.brush_hardness * 100.0))
 	if _brush_hardness:
 		_brush_hardness.set_value_no_signal(hardness_value)
 	if _tool_brush_hardness:
 		_tool_brush_hardness.set_value_no_signal(hardness_value)
-	_update_pixel_perfect_mode_colors(pixel_perfect_enabled)
 	if _brush_hardness_row:
 		_brush_hardness_row.visible = not pixel_perfect_enabled
 	if _tool_brush_hardness_label:
 		_tool_brush_hardness_label.visible = is_stroke_tool and not pixel_perfect_enabled
 	if _tool_brush_hardness:
 		_tool_brush_hardness.visible = is_stroke_tool and not pixel_perfect_enabled
-
-
-func _update_pixel_perfect_mode_colors(pixel_perfect_enabled: bool) -> void:
-	var aa_color := Color("#64D982")
-	var pixel_color := Color("#5E9CFF")
-	var inactive_color := Color("#9A9A9A")
-	if _pixel_perfect_aa_label:
-		_pixel_perfect_aa_label.add_theme_color_override("font_color", inactive_color if pixel_perfect_enabled else aa_color)
-	if _pixel_perfect_pixel_label:
-		_pixel_perfect_pixel_label.add_theme_color_override("font_color", pixel_color if pixel_perfect_enabled else inactive_color)
-	if _pixel_perfect:
-		_pixel_perfect.self_modulate = pixel_color if pixel_perfect_enabled else aa_color
 
 
 func _on_alpha_lock_toggled(enabled: bool) -> void:
@@ -12174,9 +12143,6 @@ func _on_pan_toggled(enabled: bool) -> void:
 func _on_pixel_perfect_toggled(enabled: bool) -> void:
 	if _canvas:
 		_canvas.pixel_perfect = enabled
-	if _pixel_perfect:
-		_pixel_perfect.set_pressed_no_signal(enabled)
-	_update_pixel_perfect_mode_colors(enabled)
 	_sync_brush_mode_controls()
 	_mark_brush_custom()
 	_sync_menu_state()
@@ -12622,10 +12588,7 @@ func _set_material_mode(enabled: bool, open_panel := true) -> void:
 	if not _material_gesture_node.is_empty(): _finish_material_gesture()
 	_material_mode = enabled
 	if _canvas: _canvas.material_paint_mode = enabled
-	if _material_mode_button: _material_mode_button.set_pressed_no_signal(enabled)
-	if _material_color_label:
-		_material_color_label.modulate = Color(0.55, 0.55, 0.55) if enabled else Color.WHITE
-		_material_paint_label.modulate = Color.WHITE if enabled else Color(0.55, 0.55, 0.55)
+	if _material_mode_selector: _material_mode_selector.select(1 if enabled else 0)
 	if enabled and open_panel and _panel_host: _panel_host.activate_panel("materials")
 	if not enabled: _set_material_channel(&"albedo")
 	_sync_material_loading_feedback()
@@ -12981,7 +12944,7 @@ func _set_material_channel(channel: StringName) -> void:
 	if channel != &"albedo":
 		_material_mode = true
 		if _canvas: _canvas.material_paint_mode = true
-		if _material_mode_button: _material_mode_button.set_pressed_no_signal(true)
+		if _material_mode_selector: _material_mode_selector.select(1)
 	if _canvas: _canvas._refresh_display_texture()
 	_update_tool_options_visibility()
 
@@ -13656,7 +13619,7 @@ func _select_3d_object_group(group_id: String, synchronize_scene_selection := fa
 		return
 	var source_node := _resolve_object_group_source_node(group_id)
 	if _texture_3d_layer_coordinator and _layer_session and is_instance_valid(source_node):
-		var binding: Dictionary = _texture_3d_layer_coordinator.get_binding_for_source_node(source_node)
+		var binding: Dictionary = _texture_3d_layer_coordinator.get_binding_for_source_node(source_node, true)
 		var target_id := str(binding.get("target_id", ""))
 		var binding_key := str(binding.get("binding_key", ""))
 		if not target_id.is_empty() and target_id != _layer_session.active_target_id:

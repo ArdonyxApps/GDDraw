@@ -435,7 +435,7 @@ func get_target_id_for_binding(binding_key: String) -> String:
 	return str(binding_targets.get(binding_key, ""))
 
 
-func get_binding_for_source_node(source_node: Node) -> Dictionary:
+func get_binding_for_source_node(source_node: Node, allow_multiple_targets := false) -> Dictionary:
 	if not is_instance_valid(source_node):
 		return {}
 	var exact_matches: Array[Dictionary] = []
@@ -463,6 +463,15 @@ func get_binding_for_source_node(source_node: Node) -> Dictionary:
 	var matches := exact_matches if not exact_matches.is_empty() else descendant_matches
 	if matches.is_empty():
 		return {}
+	# An explicit object-row selection can choose its first editable surface.
+	# Passive Scene synchronization must still reject ambiguous source nodes.
+	if allow_multiple_targets:
+		var first_match: Dictionary = matches[0]
+		for match in matches:
+			# Shared textures group bindings by target, not hierarchy order.
+			if first_match.source_node.is_greater_than(match.source_node):
+				first_match = match
+		return first_match.duplicate(true)
 	var resolved_target_id := str(matches[0].get("target_id", ""))
 	for match in matches:
 		if str(match.get("target_id", "")) != resolved_target_id:

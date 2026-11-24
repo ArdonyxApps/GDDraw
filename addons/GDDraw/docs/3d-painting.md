@@ -73,6 +73,8 @@ Enable Scene Sync from the 3D controls when the preview should continuously foll
 
 Select an object's texture layer in Layers or paint a visible supported object in the 3D preview. A paint hit can activate its owning texture target unless Target Lock is enabled.
 
+Selecting an object row activates its first compatible surface and moves the preview gizmo to that object. This also works for parents containing several material surfaces. Material and paint-layer rows retain their exact object binding when several objects share a texture. Target Lock prevents object-row selection from switching to another texture target.
+
 Selecting a Layers row does not force Godot's Scene selection, avoiding editor focus changes and unnecessary hierarchy refreshes. Explicit **Select in Scene** actions remain available where appropriate.
 
 ## Painting and UV behavior

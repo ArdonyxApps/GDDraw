@@ -44,7 +44,7 @@ The documentation sidebar has expandable pages and subsections. Click a page nam
 
 The row below the menus changes with the selected tool. Shared foreground and background colors remain available for tools that use color. Numeric fields display their unit, such as `px`, `%`, or degrees.
 
-Brush, Eraser, and Fill offer **Color / Material** modes. Material mode adds **Strength** for coverage; the selected material supplies the surface channels. The Materials panel opens when choosing Material mode or a library material.
+Brush, Eraser, and Fill offer **Color / Material** buttons, with the active mode highlighted. Material mode adds **Strength** for coverage; the selected material supplies the surface channels. The Materials panel opens when choosing Material mode or a library material. Brush and Eraser also offer **Pixel / AA** buttons for crisp or smooth edges; AA exposes Hardness for brush softness.
 
 ## Tool rail
 

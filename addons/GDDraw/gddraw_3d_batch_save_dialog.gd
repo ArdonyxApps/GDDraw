@@ -9,6 +9,10 @@ signal plan_changed
 
 const ACTION_SAVE := 0
 const ACTION_SAVE_AS := 1
+const ACTION_MATERIAL := 2
+const MaterialPreview := preload("res://addons/GDDraw/gddraw_material_preview.gd")
+const MaterialLibrary := preload("res://addons/GDDraw/gddraw_material_library.gd")
+const MaterialPayload := preload("res://addons/GDDraw/gddraw_material_layer.gd")
 const COLUMN_INCLUDE := 0
 const COLUMN_TEXTURE := 1
 const COLUMN_ACTION := 2
@@ -21,6 +25,7 @@ var summary_label: Label
 var preview: TextureRect
 var preview_label: Label
 var compare_mode: OptionButton
+var preview_channel: OptionButton
 var pixel_scale: CheckButton
 var layered_section: VBoxContainer
 var save_layered: CheckBox
@@ -95,6 +100,10 @@ func setup() -> void:
 	preview_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	preview_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	preview_header.add_child(preview_label)
+	preview_channel = OptionButton.new()
+	for channel in MaterialPayload.Source.CHANNELS: preview_channel.add_item(MaterialPayload.Source.channel_label(channel))
+	preview_channel.item_selected.connect(func(_index: int): _refresh_preview())
+	preview_header.add_child(preview_channel)
 	compare_mode = OptionButton.new()
 	compare_mode.name = "3D Texture Comparison Mode"
 	compare_mode.add_item("Original", 0)
@@ -134,7 +143,7 @@ func setup() -> void:
 	var layered_row := HBoxContainer.new()
 	save_layered = CheckBox.new()
 	save_layered.name = "Save Layer Document"
-	save_layered.text = "Save hierarchy layer document"
+	save_layered.text = "Save layered project"
 	save_layered.toggled.connect(_on_save_layered_toggled)
 	layered_row.add_child(save_layered)
 	layered_path = LineEdit.new()
@@ -174,6 +183,10 @@ func set_plan(
 ) -> void:
 	setup()
 	_rows = rows
+	var export_only: bool = not rows.is_empty() and rows[0].get("export_only", false)
+	show_unchanged.visible = not export_only
+	compare_mode.visible = not export_only
+	ok_button_text = "Save Selected"
 	show_unchanged.set_pressed_no_signal(show_unchanged_value)
 	layered_section.visible = layered_visible
 	save_layered.set_pressed_no_signal(layered_checked)
@@ -225,11 +238,20 @@ func set_row_status(target_id: String, text: String, is_error := false) -> void:
 		item.set_text(COLUMN_STATUS, text)
 		item.set_custom_color(COLUMN_STATUS, Color(1.0, 0.42, 0.38) if is_error else Color(0.56, 0.82, 0.58))
 
+func set_material_action(target_id: String, updating: bool) -> void:
+	var item: TreeItem = _item_by_target_id.get(target_id)
+	if not item: return
+	var row: Dictionary = _rows[int(item.get_metadata(COLUMN_INCLUDE))]
+	var action := "Update" if updating else "Export"
+	item.set_text(COLUMN_ACTION, action + (" Material" if row.get("export_only", false) else " & Assign"))
+	item.set_tooltip_text(COLUMN_ACTION, "Update the previously exported material. Choose a new destination to export a copy. Previous textures are retained for undo." if updating else "Export six PNG textures and a material, retaining GDDraw displacement shader settings when present. Original assets stay intact.")
+
 
 func set_busy(busy: bool, message := "", completed := 0, total := 1) -> void:
 	texture_tree.mouse_filter = Control.MOUSE_FILTER_IGNORE if busy else Control.MOUSE_FILTER_STOP
 	show_unchanged.disabled = busy
 	compare_mode.disabled = busy
+	preview_channel.disabled = busy
 	pixel_scale.disabled = busy
 	save_layered.disabled = busy
 	layered_path.editable = not busy and save_layered.button_pressed
@@ -268,14 +290,18 @@ func _rebuild_tree() -> void:
 		if thumbnail:
 			item.set_icon(COLUMN_TEXTURE, thumbnail)
 			item.set_icon_max_width(COLUMN_TEXTURE, 28)
-		item.set_cell_mode(COLUMN_ACTION, TreeItem.CELL_MODE_RANGE)
-		item.set_text(COLUMN_ACTION, "Save,Save As & Reassign")
-		item.set_range_config(COLUMN_ACTION, ACTION_SAVE, ACTION_SAVE_AS, 1)
-		item.set_range(COLUMN_ACTION, int(row.get("action", ACTION_SAVE)))
-		item.set_metadata(COLUMN_ACTION, int(row.get("action", ACTION_SAVE)))
-		item.set_editable(COLUMN_ACTION, true)
+		if row.get("material_surface", false):
+			item.set_text(COLUMN_ACTION, "Export Material" if row.get("export_only", false) else "Export & Assign")
+			item.set_tooltip_text(COLUMN_ACTION, "Create six PNG textures and a material, retaining displacement shader settings; assign to every listed binding. Original assets stay intact. Save the scene afterwards.")
+		else:
+			item.set_cell_mode(COLUMN_ACTION, TreeItem.CELL_MODE_RANGE)
+			item.set_text(COLUMN_ACTION, "Save,Save As & Reassign")
+			item.set_range_config(COLUMN_ACTION, ACTION_SAVE, ACTION_SAVE_AS, 1)
+			item.set_range(COLUMN_ACTION, int(row.get("action", ACTION_SAVE)))
+			item.set_metadata(COLUMN_ACTION, int(row.get("action", ACTION_SAVE)))
+			item.set_editable(COLUMN_ACTION, true)
 		item.set_text(COLUMN_DESTINATION, str(row.get("destination", "")))
-		item.set_editable(COLUMN_DESTINATION, int(row.get("action", ACTION_SAVE)) == ACTION_SAVE_AS)
+		item.set_editable(COLUMN_DESTINATION, int(row.get("action", ACTION_SAVE)) != ACTION_SAVE)
 		item.set_tooltip_text(COLUMN_DESTINATION, str(row.get("destination", "")))
 		item.set_text(COLUMN_STATUS, str(row.get("status", "Changed" if bool(row.get("dirty", false)) else "Unchanged")))
 		if bool(row.get("status_error", false)):
@@ -328,7 +354,7 @@ func _on_item_edited() -> void:
 			item.set_tooltip_text(COLUMN_DESTINATION, str(row["destination"]))
 		COLUMN_DESTINATION:
 			row["destination"] = item.get_text(COLUMN_DESTINATION).strip_edges()
-			if int(row.get("action", ACTION_SAVE)) == ACTION_SAVE_AS:
+			if int(row.get("action", ACTION_SAVE)) != ACTION_SAVE:
 				row["save_as_destination"] = row["destination"]
 			item.set_tooltip_text(COLUMN_DESTINATION, str(row["destination"]))
 	plan_changed.emit()
@@ -346,6 +372,16 @@ func _refresh_preview() -> void:
 	var texture_session = row.get("session")
 	var edited: Image = target.composite() if target and target.has_method("composite") else null
 	var original: Image = texture_session.baseline_image if texture_session else null
+	preview_channel.visible = bool(row.get("material_surface", false))
+	if preview_channel.visible:
+		var channel: StringName = MaterialPayload.Source.CHANNELS[preview_channel.selected]
+		edited = MaterialPreview.new().composite(target, Rect2i(Vector2i.ZERO, target.size), channel)
+		var resolved := MaterialLibrary.resolve(texture_session.material if texture_session else null)
+		if resolved.ok:
+			var mask := Image.create_empty(target.size.x, target.size.y, false, Image.FORMAT_R8)
+			mask.fill(Color.WHITE)
+			var payload = MaterialPayload.create(resolved.source, mask)
+			original = MaterialPreview.new().render_layer(payload, target.size, Rect2i(Vector2i.ZERO, target.size), channel)
 	var mode := compare_mode.get_selected_id()
 	if mode == 0:
 		_preview_image = original.duplicate() if original else null
@@ -408,7 +444,7 @@ func _make_summary_text() -> String:
 			dirty_count += 1
 	if _rows.is_empty():
 		return "No changed texture outputs. You can still save the hierarchy layer document below."
-	return "%d changed texture%s · %d unique texture destination%s" % [
+	return "%d changed output%s · %d unique destination%s" % [
 		dirty_count,
 		"" if dirty_count == 1 else "s",
 		_rows.size(),

@@ -1,0 +1,10 @@
+[asset]
+
+id="010fc227-5425-4fd4-b8b2-14a0c3595127"
+assetBaseId="2ba5c523-a8e5-4c38-812e-0483a594bd56"
+files={
+"image-to-stained-glass_1K.blend": "resolution_1K"
+}
+versions={
+"image-to-stained-glass_1K.blend": "010fc227-5425-4fd4-b8b2-14a0c3595127"
+}

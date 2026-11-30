@@ -34,6 +34,11 @@ func click_tree(dock: Control, id: String, shift := false, ctrl := false, right 
 	root.push_input(event)
 	await settle()
 func _run():
+	if "--3d-selection-only" in OS.get_cmdline_user_args():
+		await object_gizmo_selection_checks()
+		print("3D Layers selection: %d assertions, %d failures" % [assertions, failures])
+		quit(1 if failures else 0)
+		return
 	if "--rename-only" in OS.get_cmdline_user_args():
 		root.size = Vector2i(1200, 800)
 		await rename_reclick_checks()
@@ -139,8 +144,116 @@ func _run():
 	dock.queue_free()
 	await settle()
 	await rename_reclick_checks()
+	await object_gizmo_selection_checks()
 	print("Layer workflows: %d assertions, %d failures" % [assertions, failures])
 	quit(1 if failures else 0)
+
+func selection_fixture_mesh(textures: Array) -> MeshInstance3D:
+	var node := MeshInstance3D.new()
+	var mesh := ArrayMesh.new()
+	for texture in textures:
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, BoxMesh.new().get_mesh_arrays())
+		var material := StandardMaterial3D.new()
+		material.albedo_texture = texture
+		mesh.surface_set_material(mesh.get_surface_count() - 1, material)
+	node.mesh = mesh
+	return node
+
+func select_3d_row(dock: Control, context: Dictionary):
+	var tree: Tree = dock._layers_tree
+	var item: TreeItem = dock._find_layers_tree_item(tree.get_root(), str(context.get("kind", "")), str(context.get("target_id", "")), str(context.get("node_id", "")), str(context.get("group_id", "")))
+	check(item != null, "3D selection row exists")
+	if not item: return
+	tree.deselect_all()
+	item.select(0)
+	dock._on_layers_tree_multi_selected(item, 0, true)
+	await settle()
+
+func object_gizmo_selection_checks():
+	var textures: Array = []
+	for color in [Color.RED, Color.BLUE, Color.GREEN]:
+		var image := Image.create_empty(8, 8, false, Image.FORMAT_RGBA8)
+		image.fill(color)
+		textures.append(ImageTexture.create_from_image(image))
+	var first := selection_fixture_mesh([textures[0]])
+	first.name = "SelectionKnight"
+	first.position.x = -4
+	root.add_child(first)
+	var shield := Node3D.new()
+	shield.name = "SelectionShieldRoot"
+	shield.position.x = 6
+	root.add_child(shield)
+	var shield_mesh := selection_fixture_mesh([textures[1], textures[2]])
+	shield_mesh.name = "MultiMaterialShield"
+	shield_mesh.position.y = 2
+	shield.add_child(shield_mesh)
+	var shared := selection_fixture_mesh([textures[0]])
+	shared.name = "SharedTextureDetail"
+	shared.position = Vector3(3, 1, 0)
+	shield.add_child(shared)
+	var dock := Dock.new()
+	root.add_child(dock)
+	await settle()
+	var discovery := preload("res://addons/GDDraw/gddraw_3d_layer_discovery.gd").new()
+	dock._begin_3d_layer_session(discovery.discover([first, shield], discovery.Scope.EXPLICIT_SELECTION), false, false)
+	dock._on_view_mode_selected(1)
+	dock._on_preview_rotation_gizmo_toggled(true)
+	await settle()
+	var coordinator = dock._texture_3d_layer_coordinator
+	check(coordinator != null and dock._layer_session.paint_targets.size() == 3, "selection fixture imports multi-material and shared-texture surfaces")
+	if not coordinator:
+		dock.queue_free()
+		first.queue_free()
+		shield.queue_free()
+		await settle()
+		return
+	check(coordinator.get_binding_for_source_node(shield).is_empty(), "passive scene selection remains unambiguous")
+	var first_group: String = dock._get_object_group_id_for_source_node(first)
+	var shield_group: String = dock._get_object_group_id_for_source_node(shield)
+	var mesh_group: String = dock._get_object_group_id_for_source_node(shield_mesh)
+	var shared_group: String = dock._get_object_group_id_for_source_node(shared)
+	await select_3d_row(dock, {"kind": "object", "group_id": first_group})
+	var first_preview: MeshInstance3D = dock._paint_3d_mesh
+	var center_before: Vector3 = dock._paint_3d_rotation_gizmo.position
+	var history_before: Dictionary = dock._history.capture_state()
+	await select_3d_row(dock, {"kind": "object", "group_id": shield_group})
+	check(dock._paint_3d_mesh != first_preview, "parent row switches the active preview without a viewport click")
+	check(dock._texture_3d_session.target.source_node == shield_mesh, "parent row chooses a surface inside its own object")
+	check(not dock._paint_3d_rotation_gizmo.position.is_equal_approx(center_before), "parent row moves the gizmo to the new object immediately")
+	var expected_center: Vector3 = dock._paint_3d_mesh.transform * dock._paint_3d_mesh.mesh.get_aabb().get_center()
+	check(dock._paint_3d_rotation_gizmo.position.is_equal_approx(expected_center), "gizmo is centered on the selected preview geometry")
+	check(dock._get_selected_layers_context().get("group_id") == shield_group, "parent row remains selected after promotion")
+	check(not dock._is_3d_scene_sync_enabled(), "Layers selection works with Scene Sync disabled")
+	await select_3d_row(dock, {"kind": "object", "group_id": first_group})
+	await select_3d_row(dock, {"kind": "object", "group_id": mesh_group})
+	check(dock._texture_3d_session.target.source_node == shield_mesh, "mesh row with multiple material slots chooses its own surface")
+	var first_binding: Dictionary = coordinator.get_binding_for_source_node(first)
+	var shared_binding: Dictionary = coordinator.get_binding_for_source_node(shared)
+	var shared_target = dock._layer_session.get_target(first_binding.target_id)
+	await select_3d_row(dock, {"kind": "object", "group_id": first_group})
+	await select_3d_row(dock, {"kind": "object", "group_id": shared_group})
+	check(dock._layer_session.active_target_id == first_binding.target_id and dock._paint_3d_mesh.get_meta("gddraw_binding_key") == shared_binding.binding_key, "shared-texture object rows move the gizmo without changing the shared target")
+	await select_3d_row(dock, {"kind": "paint", "target_id": shared_target.target_id, "node_id": shared_target.selected_layer_id, "group_id": first_group})
+	check(dock._paint_3d_mesh == first_preview, "shared layer rows switch the preview even when target and layer IDs match")
+	await select_3d_row(dock, {"kind": "paint", "target_id": shared_target.target_id, "node_id": shared_target.selected_layer_id, "group_id": shared_group})
+	check(dock._paint_3d_mesh.get_meta("gddraw_binding_key") == shared_binding.binding_key, "shared layer selection retains the exact binding from the selected branch")
+	check(dock._history.capture_state() == history_before, "selection and gizmo changes add no painting undo entries")
+	dock._layer_session.target_lock_enabled = true
+	var locked_preview: MeshInstance3D = dock._paint_3d_mesh
+	var locked_center: Vector3 = dock._paint_3d_rotation_gizmo.position
+	await select_3d_row(dock, {"kind": "object", "group_id": mesh_group})
+	check(dock._paint_3d_mesh == locked_preview and dock._paint_3d_rotation_gizmo.position.is_equal_approx(locked_center), "Target Lock preserves the active preview and gizmo")
+	dock._layer_session.target_lock_enabled = false
+	dock._on_scene_transform_link_toggled(true)
+	await select_3d_row(dock, {"kind": "object", "group_id": first_group})
+	check(dock._paint_3d_mesh == first_preview, "Scene Sync also permits Layers-driven selection")
+	await select_3d_row(dock, {"kind": "object", "group_id": shield_group})
+	check(dock._texture_3d_session.target.source_node == shield_mesh and dock._paint_3d_rotation_gizmo.visible, "Scene Sync retains the selected parent surface and visible gizmo")
+	check(first.position.x == -4 and shield.position.x == 6, "Layers selection never changes source scene transforms")
+	dock.queue_free()
+	first.queue_free()
+	shield.queue_free()
+	await settle()
 
 func rename_reclick_checks():
 	var dock := Dock.new()

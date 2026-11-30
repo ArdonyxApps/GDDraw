@@ -74,6 +74,19 @@ func register_panel(id: String, title: String, icon: Texture2D, content: Control
 	button.custom_minimum_size = Vector2(28, 28)
 	button.toggle_mode = true
 	button.focus_mode = FOCUS_ALL
+	button.size_flags_horizontal = SIZE_SHRINK_CENTER
+	button.size_flags_vertical = SIZE_SHRINK_CENTER
+	button.add_theme_constant_override("icon_max_width", 18)
+	button.add_theme_constant_override("h_separation", 0)
+	for state in ["normal", "pressed", "disabled", "hover", "hover_pressed"]:
+		var style := StyleBoxFlat.new()
+		style.bg_color = Color("#383838") if state in ["hover", "hover_pressed"] else Color.TRANSPARENT
+		style.set_content_margin_all(0)
+		style.set_corner_radius_all(4)
+		button.add_theme_stylebox_override(state, style)
+	button.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	for color_name in ["icon_normal_color", "icon_hover_color", "icon_pressed_color", "icon_hover_pressed_color", "icon_focus_color"]:
+		button.add_theme_color_override(color_name, Color.WHITE)
 	button.toggled.connect(func(_pressed: bool): toggle_panel(id))
 	rail.add_child(button)
 	content.size_flags_horizontal = SIZE_EXPAND_FILL
@@ -85,7 +98,7 @@ func register_panel(id: String, title: String, icon: Texture2D, content: Control
 	return true
 
 
-func open_temporary_panel(id: String, title: String, icon: Texture2D, content: Control, rail_button: Button = null) -> void:
+func open_temporary_panel(id: String, title: String, icon: Texture2D, content: Control, rail_button: Button = null, activate := true) -> void:
 	if _temporary_id == id: return
 	if not _temporary_id.is_empty(): close_temporary_panel()
 	_temporary_layout = describe_layout()
@@ -93,10 +106,20 @@ func open_temporary_panel(id: String, title: String, icon: Texture2D, content: C
 	register_panel(id, title, icon, content, Vector2(240, 200), rail_button)
 	var group: Dictionary = get_panel_groups()[0]
 	group.tabs.append(id)
-	activate_panel(id)
+	if activate: activate_panel(id)
+	else:
+		group.closed.append(id)
+		_changed()
 
-func close_temporary_panel() -> void:
+func close_temporary_panel(restore_layout := true) -> void:
 	if _temporary_id.is_empty(): return
+	if is_panel_active(_temporary_id): restore_layout = true
+	if not restore_layout:
+		var id := _temporary_id
+		_temporary_id = ""
+		_temporary_layout = {}
+		unregister_panel(id)
+		return
 	var entry: Dictionary = panels[_temporary_id]
 	entry.content.reparent(parking)
 	entry.content.hide()

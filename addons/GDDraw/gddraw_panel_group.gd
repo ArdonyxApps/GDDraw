@@ -20,6 +20,24 @@ var _drop_marker_x := 0.0
 var _menu_actions: Array = []
 
 
+static func style_tabs(control: Control) -> void:
+	for state in ["tab_selected", "tab_unselected", "tab_hovered", "tab_hovered_selected", "tab_disabled"]:
+		var style := StyleBoxFlat.new()
+		style.bg_color = Color("#292929") if state == "tab_selected" else Color("#191919")
+		if state.begins_with("tab_hovered"): style.bg_color = Color("#383838")
+		style.content_margin_left = 12
+		style.content_margin_right = 12
+		style.content_margin_top = 6
+		style.content_margin_bottom = 6
+		control.add_theme_stylebox_override(state, style)
+	for color_name in ["font_selected_color", "font_unselected_color", "font_hovered_color", "font_hovered_selected_color", "font_focus_color"]:
+		control.add_theme_color_override(color_name, Color("#DEDEDE"))
+	control.add_theme_stylebox_override("tab_focus", StyleBoxEmpty.new())
+	var background := StyleBoxFlat.new()
+	background.bg_color = Color("#191919")
+	control.add_theme_stylebox_override("tabbar_background", background)
+
+
 func initialize(owner_host: Control, id: String) -> void:
 	host = owner_host
 	group_id = id
@@ -37,7 +55,7 @@ func initialize(owner_host: Control, id: String) -> void:
 	add_child(column)
 	strip = PanelContainer.new()
 	var strip_style := StyleBoxFlat.new()
-	strip_style.bg_color = host.outline_color
+	strip_style.bg_color = Color("#191919")
 	strip.add_theme_stylebox_override("panel", strip_style)
 	column.add_child(strip)
 	var row := HBoxContainer.new()
@@ -50,6 +68,7 @@ func initialize(owner_host: Control, id: String) -> void:
 	tab_view.size_flags_horizontal = SIZE_EXPAND_FILL
 	row.add_child(tab_view)
 	tabs = TabBar.new()
+	style_tabs(tabs)
 	tabs.clip_tabs = false
 	tabs.custom_minimum_size.y = 28
 	tabs.tab_alignment = TabBar.ALIGNMENT_LEFT

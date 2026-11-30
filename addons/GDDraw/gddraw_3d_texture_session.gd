@@ -28,6 +28,7 @@ var mesh_instance: MeshInstance3D
 var material: StandardMaterial3D
 var material_slot := 0
 var texture_path := ""
+var requires_fresh_output := false
 var texture: Texture2D
 var base_image: Image
 var baseline_image: Image
@@ -151,6 +152,8 @@ func get_shared_image_key() -> String:
 
 
 func save_image(image: Image, editor_plugin: EditorPlugin) -> Dictionary:
+	if requires_fresh_output:
+		return _result(STATUS_ERROR, "This independent surface shares its source texture. Save As to a new destination first.")
 	if not has_active_session():
 		return _result(STATUS_ERROR, "No active 3D texture session.")
 	if texture_path.is_empty() and material:
@@ -190,6 +193,8 @@ func save_image_as(image: Image, path: String, editor_plugin: EditorPlugin) -> D
 
 
 func write_image_as(image: Image, path: String) -> Dictionary:
+	if requires_fresh_output and StoragePaths.normalize_path(path).to_lower() == StoragePaths.normalize_path(texture_path).to_lower():
+		return _result(STATUS_ERROR, "Choose a new destination; the original texture belongs to other surface targets too.")
 	if not has_active_session():
 		return _result(STATUS_ERROR, "No active 3D texture session.")
 	if not image or image.is_empty():
@@ -214,7 +219,7 @@ func assign_saved_image_as(image: Image, path: String, next_texture: Texture2D, 
 	if not assigned:
 		return {
 			STATUS: STATUS_ERROR,
-			MESSAGE: "Saved %s, but Godot could not update the active material reference." % path,
+			MESSAGE: "Saved %s, but could not assign its texture. %s" % [path, target.assignment_error if target and not target.assignment_error.is_empty() else "Godot could not update the active material reference."],
 			"file_saved": true,
 			"assignment_failed": true,
 		}
@@ -222,6 +227,7 @@ func assign_saved_image_as(image: Image, path: String, next_texture: Texture2D, 
 		material = target.material
 	texture_path = path
 	texture = next_texture
+	requires_fresh_output = false
 	baseline_image = editable_image.duplicate()
 	if material:
 		material.set_meta("gddraw_texture_path", path)
@@ -372,7 +378,28 @@ func refresh_geometry() -> Dictionary:
 	return result
 
 
+func rebind_prepared_source(node: Node3D) -> Dictionary:
+	# CSG preparation replaces the scene binding, not the user's texture session.
+	# Keep image baselines, dirty state and preview transforms intact.
+	var next_target = _make_target()
+	var result: Dictionary = next_target.inspect(node)
+	if result.get(STATUS) != STATUS_OK: return result
+	var slot := 0 if node is CSGShape3D else -1
+	result = next_target.select_material(slot)
+	if result.get(STATUS) != STATUS_OK: return result
+	if target: target.release()
+	target = next_target
+	source_node = node
+	mesh_instance = node as MeshInstance3D
+	mesh_snapshot = target.mesh_snapshot
+	material_slot = slot
+	material = target.material
+	_refresh_uv_data()
+	return _result(STATUS_OK, "Prepared source rebound without replacing painted artwork.")
+
+
 func clear() -> void:
+	requires_fresh_output = false
 	if target and target.has_method("release"):
 		target.release()
 	target = null
@@ -459,7 +486,7 @@ func _assign_active_texture(editor_plugin: EditorPlugin, next_texture: Texture2D
 			return material.albedo_texture == next_texture
 		var previous_material := material
 		var assigned: bool = target.assign_texture(editor_plugin, next_texture)
-		var active_material := target.get_material_for_slot(material_slot) as StandardMaterial3D
+		var active_material := preload("res://addons/GDDraw/gddraw_material_displacement.gd").standard(target.get_material_for_slot(material_slot))
 		if assigned and active_material and active_material.albedo_texture == next_texture:
 			material = active_material
 			target.material = active_material

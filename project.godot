@@ -18,6 +18,10 @@ config/icon="res://icon.svg"
 
 _mcp_game_helper="*res://addons/godot_ai/runtime/game_helper.gd"
 
+[blendkit]
+
+downloads/model_format="gltf_godot"
+
 [display]
 
 window/stretch/mode="canvas_items"
@@ -25,7 +29,11 @@ window/stretch/aspect="expand"
 
 [editor_plugins]
 
-enabled=PackedStringArray("res://addons/GDDraw/plugin.cfg", "res://addons/godot_ai/plugin.cfg")
+enabled=PackedStringArray("res://addons/GDDraw/plugin.cfg", "res://addons/blendkit/plugin.cfg", "res://addons/godot_ai/plugin.cfg")
+
+[filesystem]
+
+import/blender/enabled=false
 
 [physics]
 

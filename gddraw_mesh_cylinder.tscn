@@ -1,0 +1,19 @@
+[gd_scene format=3 uid="uid://b5mxy7n7frjbh"]
+
+[ext_resource type="Texture2D" path="res://gddraw/images/mesh_cylinder_albedo.png" id="1_fw6pa"]
+
+[sub_resource type="StandardMaterial3D" id="StandardMaterial3D_6d5ji"]
+resource_local_to_scene = true
+resource_name = "GDDraw Cylinder Material"
+albedo_texture = ExtResource("1_fw6pa")
+texture_filter = 0
+
+[sub_resource type="CylinderMesh" id="CylinderMesh_k48c4"]
+resource_local_to_scene = true
+rings = 31
+
+[node name="GddrawMeshCylinder" type="Node3D" unique_id=2132016596]
+
+[node name="GDDrawMeshCylinder" type="MeshInstance3D" parent="." unique_id=2138939923]
+material_override = SubResource("StandardMaterial3D_6d5ji")
+mesh = SubResource("CylinderMesh_k48c4")

@@ -423,6 +423,7 @@ func _file_refresh() -> void:
 	var model := Store.new(folder + "/collection.json")
 	var panel := PalettePanel.new(model)
 	panel.palette_folder = folder
+	panel.bundled_folder = folder + "/empty-bundle"
 	root.add_child(panel)
 	var requests: Array = []
 	panel.filesystem_refresh_requested.connect(func(): requests.append(true))
@@ -498,7 +499,10 @@ func _storage() -> void:
 	write(source, "#123456\n#11223344")
 	check(model.import_file(source).ok, "import commits")
 	var first := model.active_id
-	check(model.import_file(source).ok and model.active_id != first, "same-name stable distinct IDs")
+	check(model.import_file(source).ok and model.active_id == first and model.palettes.size() == 1, "same source selects its existing reference")
+	var second_source := directory + "/other/source.hex"
+	write(second_source, "#123456\n#11223344")
+	check(model.import_file(second_source).ok and model.active_id != first, "different files have distinct IDs")
 	check(model.palettes[1].name == "source (2)", "deterministic display suffix")
 	var second := model.active_id
 	check(model.select_palette(first).ok, "persist active palette")
@@ -636,10 +640,10 @@ func _dock() -> void:
 	panel.model.path = directory + "/dock.json"
 	panel.model.reload()
 	var host = dock._panel_host
-	check(host.panels.keys() == ["layers", "palettes"], "production registration and rail order")
+	check(host.panels.keys() == ["layers", "palettes", "materials"], "production registration and rail order")
 	var old := {"version": 1, "width": 380, "root": {"type": "group", "id": "old", "tabs": ["layers"], "active": "layers", "visible": false}}
 	check(host.restore_description(old), "old Layers-only layout accepted")
-	check(host.layout.tabs == ["layers", "palettes"] and host.layout.active == "layers" and not host.layout.visible and host.dock_width == 380, "migration preserves old layout and visibility")
+	check(host.layout.tabs == ["layers", "palettes", "materials"] and host.layout.active == "layers" and not host.layout.visible and host.dock_width == 380, "migration preserves old layout and visibility")
 	var canvas = dock._canvas
 	var pixels: PackedByteArray = canvas.get_image_copy().get_data()
 	var dirty: bool = dock._is_2d_document_dirty()

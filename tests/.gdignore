@@ -1,0 +1,2 @@
+# Keep standalone test scripts out of editor startup scans and exports.
+# Run them explicitly with Godot's --script option; see README.md.

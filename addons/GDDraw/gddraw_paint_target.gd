@@ -3,7 +3,13 @@ class_name GDDrawPaintTarget
 extends RefCounted
 
 const LayerNode := preload("res://addons/GDDraw/gddraw_layer_node.gd")
+const ToolLimits := preload("res://addons/GDDraw/gddraw_tool_limits.gd")
+const MaterialPayload := preload("res://addons/GDDraw/gddraw_material_layer.gd")
+const MaterialCompositor := preload("res://addons/GDDraw/gddraw_material_compositor.gd")
+const MaterialPreview := preload("res://addons/GDDraw/gddraw_material_preview.gd")
+var material_preview = MaterialPreview.new()
 const MAX_LAYER_DIMENSION := 16384
+const AlbedoTint := preload("res://addons/GDDraw/gddraw_albedo_tint.gd")
 
 var target_id := ""
 var owner_group_id := ""
@@ -11,6 +17,7 @@ var label := "Paint Target"
 var channel_id := "rgba"
 var size := Vector2i.ONE
 var binding: Dictionary = {}
+var channel_defaults := {"roughness": 1.0, "metallic": 0.0, "ao": 1.0}
 var nodes: Array = []
 var selected_layer_id := ""
 
@@ -31,6 +38,7 @@ func initialize(
 	size = initial_size
 	label = initial_label.strip_edges() if not initial_label.strip_edges().is_empty() else "Paint Target"
 	channel_id = initial_channel.strip_edges() if not initial_channel.strip_edges().is_empty() else "rgba"
+	channel_defaults = {"roughness": 1.0, "metallic": 0.0, "ao": 1.0}
 	nodes.clear()
 	_next_node_serial = 1
 	_content_revision = 0
@@ -85,6 +93,7 @@ func add_paint_layer(
 
 func update_text_layer(node_id: String, recipe: Dictionary, pixels: Image, origin: Vector2i, mask: Image = null) -> bool:
 	var node = find_node(node_id)
+	if node and node.is_material_layer(): return false
 	if not node or not node.is_paint_layer() or is_node_effectively_locked(node_id) or not _layer_workspace_is_safe(pixels, origin, size): return false
 	if not preload("res://addons/GDDraw/gddraw_text_recipe.gd").valid_recipe(recipe): return false
 	if mask and mask.get_size() != pixels.get_size(): return false
@@ -106,6 +115,7 @@ func rasterize_text_layer(node_id: String) -> bool:
 
 func update_gradient_layer(node_id: String, recipe: Dictionary, mask: Image, pixels: Image, origin: Vector2i) -> bool:
 	var node = find_node(node_id)
+	if node and node.is_material_layer(): return false
 	if not node or not node.is_paint_layer() or is_node_effectively_locked(node_id) or not _layer_workspace_is_safe(pixels, origin, size): return false
 	if not preload("res://addons/GDDraw/gddraw_gradient.gd").valid_recipe(recipe) or not mask or mask.get_size() != pixels.get_size(): return false
 	node.kind = LayerNode.Kind.GRADIENT
@@ -352,6 +362,7 @@ func can_merge_node_down(node_id: String) -> bool:
 	if not node or not node.is_paint_layer() or node.locked or index < 0 or index + 1 >= container.size():
 		return false
 	var below = container[index + 1]
+	if node.is_material_layer() or (below and below.is_material_layer()): return false
 	return below != null and below.is_paint_layer() and not below.locked
 
 
@@ -380,6 +391,7 @@ func merge_node_down(node_id: String) -> String:
 
 
 func can_merge_visible_nodes() -> bool:
+	if has_material_layers(): return false
 	return _count_visible_paint_nodes(nodes, true) > 1 and not _has_effectively_locked_visible_node(nodes, false)
 
 
@@ -512,6 +524,7 @@ func get_selected_layer_origin() -> Vector2i:
 
 func set_selected_layer_origin(next_origin: Vector2i) -> bool:
 	var layer = get_selected_layer()
+	if layer and layer.is_material_layer(): return false
 	if not layer or not _layer_workspace_is_safe(layer.image, next_origin, size) or is_node_effectively_locked(layer.id):
 		return false
 	layer.origin = next_origin
@@ -734,6 +747,7 @@ func move_node_into_neighbor_group(node_id: String) -> bool:
 
 
 func resize_layers(new_size: Vector2i, keep_pixels: bool) -> bool:
+	if has_material_layers(): return false
 	if new_size.x <= 0 or new_size.y <= 0 or new_size == size:
 		return false
 	if keep_pixels and not _all_layer_workspaces_are_safe(nodes, new_size):
@@ -746,6 +760,7 @@ func resize_layers(new_size: Vector2i, keep_pixels: bool) -> bool:
 
 
 func match_size_to_node(node_id: String) -> bool:
+	if has_material_layers(): return false
 	var node = find_node(node_id)
 	if not node or not node.is_paint_layer() or is_node_effectively_locked(node_id):
 		return false
@@ -769,6 +784,7 @@ func match_size_to_node(node_id: String) -> bool:
 
 
 func crop_layers(pixel_rect: Rect2i) -> bool:
+	if has_material_layers(): return false
 	var crop_rect := Rect2i(Vector2i.ZERO, size).intersection(pixel_rect)
 	if crop_rect.size.x <= 0 or crop_rect.size.y <= 0 or crop_rect == Rect2i(Vector2i.ZERO, size):
 		return false
@@ -779,6 +795,7 @@ func crop_layers(pixel_rect: Rect2i) -> bool:
 
 
 func scale_layers(new_size: Vector2i, interpolation: int) -> bool:
+	if has_material_layers(): return false
 	if new_size.x <= 0 or new_size.y <= 0 or new_size == size or interpolation < 0 or interpolation > 1:
 		return false
 	for root_node in nodes:
@@ -798,6 +815,116 @@ func composite() -> Image:
 	return output
 
 
+func has_material_layers(layer_nodes: Variant = null) -> bool:
+	for node in (nodes if layer_nodes == null else layer_nodes):
+		if node.is_material_layer() or (node.is_group() and has_material_layers(node.children)):
+			return true
+	return false
+
+
+func composite_channels() -> Dictionary:
+	return MaterialCompositor.composite(nodes, size, channel_defaults)
+
+
+func add_material_layer(payload: MaterialPayload, parent_group_id := "", index := 0) -> String:
+	if not payload: return ""
+	var container: Array = _get_child_container(parent_group_id)
+	if container == null or (not parent_group_id.is_empty() and is_node_effectively_locked(parent_group_id)): return ""
+	var node := LayerNode.new()
+	node.kind = LayerNode.Kind.MATERIAL
+	node.material_payload = payload.validated_copy()
+	if not _refresh_material_node(node): return ""
+	node.id = _allocate_node_id("layer")
+	node.name = payload.name
+	node.opacity = payload.opacity
+	node.visible = payload.visible
+	node.locked = payload.locked
+	container.insert(clampi(index, 0, container.size()), node)
+	selected_layer_id = node.id
+	_content_revision += 1
+	return node.id
+
+
+func replace_material_source(node_id: String, source) -> bool:
+	var node = find_node(node_id)
+	if not node or not node.is_material_layer() or is_node_effectively_locked(node_id): return false
+	var payload = MaterialPayload.from_state(node.material_payload.capture_state())
+	if not payload.replace_source(source): return false
+	return _replace_material_payload(node, payload)
+
+
+func replace_material_coverage(node_id: String, coverage: Image) -> bool:
+	var node = find_node(node_id)
+	if not node or not node.is_material_layer() or is_node_effectively_locked(node_id): return false
+	var payload = MaterialPayload.from_state(node.material_payload.capture_state())
+	if not payload.replace_coverage(coverage): return false
+	return _replace_material_payload(node, payload)
+
+
+func set_material_placement(node_id: String, scale: Vector2, offset: Vector2, repeat_texture: bool) -> bool:
+	var node = find_node(node_id)
+	if not node or not node.is_material_layer() or is_node_effectively_locked(node_id): return false
+	var state: Dictionary = node.material_payload.capture_state()
+	if state.uv_scale == scale and state.uv_offset == offset and state.repeat_texture == repeat_texture: return false
+	state.uv_scale = scale
+	state.uv_offset = offset
+	state.repeat_texture = repeat_texture
+	var payload = MaterialPayload.from_state(state)
+	return _replace_material_payload(node, payload) if payload else false
+
+
+func paint_material_coverage(node_id: String, workspace: Image, region: Rect2i, tiles: Dictionary = {}) -> bool:
+	var node = find_node(node_id)
+	if not node or not node.is_material_layer() or is_node_effectively_locked(node_id): return false
+	if not workspace or workspace.get_size() != size or workspace.get_format() != Image.FORMAT_RGBA8 or workspace.is_compressed(): return false
+	var area := region.intersection(Rect2i(Vector2i.ZERO, size))
+	if not area.has_area(): return false
+	var regions := preload("res://addons/GDDraw/gddraw_dirty_regions.gd").regions(size, area, tiles)
+	var patch: Dictionary = node.material_payload.with_workspace_regions(workspace, regions)
+	if patch.is_empty(): return false
+	# Rebuild only changed coverage. Large textured canvases must not resample
+	# every source tile when a short stroke touches one part of the layer.
+	var image: Image = node.image.duplicate()
+	for changed_area in patch.regions:
+		var pixels := material_preview.render_layer(patch.payload, size, changed_area)
+		image.blit_rect(pixels, Rect2i(Vector2i.ZERO, changed_area.size), changed_area.position)
+	node.material_payload = patch.payload
+	node.image = image
+	_content_revision += 1
+	return true
+
+
+func _replace_material_payload(node, payload: MaterialPayload) -> bool:
+	var candidate := LayerNode.new()
+	candidate.kind = LayerNode.Kind.MATERIAL
+	candidate.material_payload = payload
+	if not _refresh_material_node(candidate): return false
+	node.material_payload = candidate.material_payload
+	node.image = candidate.image
+	node.eraser_source = candidate.eraser_source
+	_content_revision += 1
+	return true
+
+
+func _refresh_material_node(node) -> bool:
+	var payload = node.material_payload
+	if not payload or not payload.is_valid() or node.origin != Vector2i.ZERO or payload.get_bounds() != Rect2i(Vector2i.ZERO, size): return false
+	if not payload.uv_scale.is_finite() or not payload.uv_offset.is_finite(): return false
+	# Hierarchy properties belong to the node; the payload only supplies values,
+	# coverage and placement. Generic pixel tools receive a disposable preview.
+	payload.opacity = 1.0
+	payload.visible = true
+	payload.locked = false
+	if payload._coverage_uniform == 0:
+		node.image = Image.create_empty(size.x, size.y, false, Image.FORMAT_RGBA8)
+	elif payload._coverage_uniform == 255:
+		node.image = payload.get_source().sample_region(&"albedo", size, Rect2i(Vector2i.ZERO, size), payload.uv_scale, payload.uv_offset, payload.repeat_texture)
+	else:
+		node.image = material_preview.render_layer(payload, size, Rect2i(Vector2i.ZERO, size))
+	node.eraser_source = _make_transparent_image()
+	return node.image != null
+
+
 func composite_node(node_id: String) -> Image:
 	var node = find_node(node_id)
 	if not node:
@@ -808,6 +935,16 @@ func composite_node(node_id: String) -> Image:
 	# previews, so a group thumbnail represents what that group contributes.
 	_composite_nodes(output, [node], "", null, Vector2i.ZERO, Vector2i.ZERO)
 	return output
+
+
+func get_albedo_effect_ancestor(node_id: String):
+	var node = find_node(node_id)
+	var result = null
+	while node:
+		if node.is_group() and (node.albedo_tint != Color.WHITE or node.albedo_opaque): result = node
+		var parent: String = get_node_location(node.id).get("parent_group_id", "")
+		node = find_node(parent) if not parent.is_empty() else null
+	return result
 
 
 func render_node_thumbnail(node_id: String, preview_size: int) -> Image:
@@ -824,6 +961,16 @@ func render_node_thumbnail(node_id: String, preview_size: int) -> Image:
 	var content_bounds := _get_node_visible_pixel_bounds(node, true, true)
 	if not content_bounds.has_area():
 		return output
+	output = _render_node_thumbnail_bounds(node, content_bounds, preview_size)
+	if node.is_material_layer():
+		var focused := _material_thumbnail_focus_bounds(node, output, content_bounds)
+		if focused != content_bounds:
+			output = _render_node_thumbnail_bounds(node, focused, preview_size)
+	return output
+
+
+func _render_node_thumbnail_bounds(node, content_bounds: Rect2i, preview_size: int) -> Image:
+	var output := _make_transparent_layer_image(Vector2i(preview_size, preview_size))
 	var scale := minf(
 		float(preview_size) / float(content_bounds.size.x),
 		float(preview_size) / float(content_bounds.size.y)
@@ -841,17 +988,64 @@ func render_node_thumbnail(node_id: String, preview_size: int) -> Image:
 			content_bounds.size.y - 1,
 			int(float(y) * float(content_bounds.size.y) / float(destination_size.y))
 		)
+		var end_y := content_bounds.position.y + ceili(float(y + 1) * content_bounds.size.y / destination_size.y)
 		for x in range(destination_size.x):
 			var source_x := content_bounds.position.x + mini(
 				content_bounds.size.x - 1,
 				int(float(x) * float(content_bounds.size.x) / float(destination_size.x))
 			)
+			var end_x := content_bounds.position.x + ceili(float(x + 1) * content_bounds.size.x / destination_size.x)
 			output.set_pixel(
 				destination_origin.x + x,
 				destination_origin.y + y,
-				_sample_composite_color([node], Vector2i(source_x, source_y), true)
+				_sample_composite_color([node], Vector2i(source_x, source_y), true, Vector2i(end_x - source_x, end_y - source_y))
 			)
 	return output
+
+
+func _material_thumbnail_focus_bounds(node, preview: Image, content_bounds: Rect2i) -> Rect2i:
+	# Widely separated UV islands can leave almost the entire thumbnail empty.
+	# Use its strongest connected patch as an identifying swatch, while keeping
+	# dense material layers and group previews in their original layout. Work on
+	# the tiny preview, not a full-resolution flood fill of the painted texture.
+	var occupied := {}
+	for y in preview.get_height():
+		for x in preview.get_width():
+			var pixel := Vector2i(x, y)
+			if preview.get_pixelv(pixel).a > 0.0: occupied[pixel] = true
+	if occupied.is_empty() or occupied.size() > preview.get_width() * preview.get_height() / 4:
+		return content_bounds
+	var strongest := Rect2i()
+	var best_score := -1.0
+	while not occupied.is_empty():
+		var first: Vector2i = occupied.keys()[0]
+		var pending: Array[Vector2i] = [first]
+		occupied.erase(first)
+		var bounds := Rect2i(first, Vector2i.ONE)
+		var score := 0.0
+		while not pending.is_empty():
+			var pixel: Vector2i = pending.pop_back()
+			bounds = bounds.merge(Rect2i(pixel, Vector2i.ONE))
+			score += preview.get_pixelv(pixel).a
+			for offset in [Vector2i.LEFT, Vector2i.RIGHT, Vector2i.UP, Vector2i.DOWN]:
+				var neighbor: Vector2i = pixel + offset
+				if occupied.has(neighbor):
+					occupied.erase(neighbor)
+					pending.append(neighbor)
+		if score > best_score:
+			best_score = score
+			strongest = bounds
+	var scale := minf(float(preview.get_width()) / content_bounds.size.x, float(preview.get_height()) / content_bounds.size.y)
+	var destination_size := Vector2i(maxi(1, roundi(content_bounds.size.x * scale)), maxi(1, roundi(content_bounds.size.y * scale)))
+	var origin := (preview.get_size() - destination_size) / 2
+	var start := Vector2(strongest.position - origin) * Vector2(content_bounds.size) / Vector2(destination_size)
+	var end := Vector2(strongest.end - origin) * Vector2(content_bounds.size) / Vector2(destination_size)
+	var crop := Rect2i(content_bounds.position + Vector2i(start.floor()), Vector2i(end.ceil()) - Vector2i(start.floor())).intersection(content_bounds)
+	# Trim the coarse cell boundary to the actual painted texels, so even a
+	# small dab on a 4K atlas fills the preview instead of another empty crop.
+	var local_crop := Rect2i(crop.position - node.origin, crop.size)
+	var used: Rect2i = node.image.get_region(local_crop).get_used_rect()
+	return Rect2i(crop.position + used.position, used.size) if used.has_area() else content_bounds
 
 
 func composite_with_selected_layer(layer_image: Image, layer_origin = null) -> Image:
@@ -970,6 +1164,7 @@ func capture_state() -> Dictionary:
 		"channel_id": channel_id,
 		"size": size,
 		"binding": binding.duplicate(true),
+		"channel_defaults": channel_defaults.duplicate(),
 		"nodes": node_states,
 		"selected_layer_id": selected_layer_id,
 		"next_node_serial": _next_node_serial,
@@ -1048,6 +1243,7 @@ func _capture_history_state_with_override(
 		"channel_id": channel_id,
 		"size": size,
 		"binding": binding.duplicate(true),
+		"channel_defaults": channel_defaults.duplicate(),
 		"nodes": node_states,
 		"selected_layer_id": selected_layer_id,
 		"next_node_serial": _next_node_serial,
@@ -1057,6 +1253,16 @@ func _capture_history_state_with_override(
 
 
 func restore_state(state: Dictionary) -> bool:
+	# Validate on a candidate so a bad material payload cannot clear live artwork.
+	var candidate = load("res://addons/GDDraw/gddraw_paint_target.gd").new()
+	if not candidate._restore_state_in_place(state): return false
+	for property in ["target_id", "owner_group_id", "label", "channel_id", "size", "binding", "channel_defaults", "nodes", "selected_layer_id", "_next_node_serial", "_saved_composite"]:
+		set(property, candidate.get(property))
+	_content_revision += 1
+	return true
+
+
+func _restore_state_in_place(state: Dictionary) -> bool:
 	var restored_size: Vector2i = state.get("size", Vector2i.ZERO)
 	if restored_size.x <= 0 or restored_size.y <= 0:
 		return false
@@ -1066,10 +1272,17 @@ func restore_state(state: Dictionary) -> bool:
 	channel_id = str(state.get("channel_id", "rgba"))
 	size = restored_size
 	binding = state.get("binding", {}).duplicate(true)
+	var restored_defaults: Variant = state.get("channel_defaults", {"roughness": 1.0, "metallic": 0.0})
+	if not restored_defaults is Dictionary: return false
+	for channel in restored_defaults:
+		if channel not in MaterialPayload.Source.SCALAR_CHANNELS or not MaterialPayload.Source.valid_unit(restored_defaults[channel]): return false
+	channel_defaults = {"roughness": restored_defaults.get("roughness", 1.0), "metallic": restored_defaults.get("metallic", 0.0), "ao": restored_defaults.get("ao", 1.0)}
+	if restored_defaults.has("heightmap"): channel_defaults["heightmap"] = restored_defaults.heightmap
 	nodes.clear()
 	for node_state in state.get("nodes", []):
 		if not node_state is Dictionary:
 			continue
+		if not AlbedoTint.valid_state(node_state): return false
 		var node := LayerNode.new()
 		node.restore_state(node_state)
 		if not _validate_node_images(node):
@@ -1192,10 +1405,13 @@ func _duplicate_node_with_new_ids(source, rename_root := false):
 	duplicate.text_mask = source.text_mask.duplicate() if source.text_mask else null
 	duplicate.gradient_recipe = source.gradient_recipe.duplicate(true)
 	duplicate.gradient_mask = source.gradient_mask.duplicate() if source.gradient_mask else null
+	duplicate.material_payload = MaterialPayload.from_state(source.material_payload.capture_state()) if source.material_payload else null
 	duplicate.name = source.name + (" copy" if rename_root else "")
 	duplicate.visible = source.visible
 	duplicate.opacity = source.opacity
 	duplicate.locked = source.locked
+	duplicate.albedo_tint = source.albedo_tint
+	duplicate.albedo_opaque = source.albedo_opaque
 	duplicate.origin = source.origin
 	duplicate.image = source.image.duplicate() if source.image else null
 	duplicate.eraser_source = source.eraser_source.duplicate() if source.eraser_source else null
@@ -1219,6 +1435,10 @@ func _node_state_is_valid_for_target(node_state: Dictionary) -> bool:
 	if node_state.is_empty():
 		return false
 	var kind := int(node_state.get("kind", -1))
+	if not AlbedoTint.valid(node_state.get("albedo_tint", Color.WHITE), node_state.get("albedo_opaque", false), kind == LayerNode.Kind.GROUP): return false
+	if kind == LayerNode.Kind.MATERIAL:
+		var payload = MaterialPayload.from_state(node_state.get("material", {}))
+		return payload != null and payload.get_bounds() == Rect2i(Vector2i.ZERO, size) and node_state.get("origin", Vector2i.ZERO) == Vector2i.ZERO
 	if kind in [LayerNode.Kind.PAINT, LayerNode.Kind.GRADIENT, LayerNode.Kind.TEXT]:
 		var layer_image: Image = node_state.get("image", null)
 		if kind == LayerNode.Kind.TEXT and not preload("res://addons/GDDraw/gddraw_text_recipe.gd").valid_recipe(node_state.get("text_recipe")): return false
@@ -1240,6 +1460,7 @@ func _node_state_is_valid_for_target(node_state: Dictionary) -> bool:
 
 
 func _normalize_restored_node_images(node) -> bool:
+	if node.is_material_layer(): return _refresh_material_node(node)
 	if node.is_paint_layer():
 		if not node.image:
 			return false
@@ -1327,6 +1548,7 @@ func _get_visible_nodes_bounds(layer_nodes: Array, ancestors_visible: bool) -> R
 		var node_bounds := Rect2i()
 		if node.is_group():
 			node_bounds = _get_visible_nodes_bounds(node.children, true)
+			if node.albedo_opaque: node_bounds = node_bounds.merge(Rect2i(Vector2i.ZERO, size)) if node_bounds.has_area() else Rect2i(Vector2i.ZERO, size)
 		elif node.image:
 			node_bounds = Rect2i(node.origin, node.image.get_size())
 		if not node_bounds.has_area():
@@ -1353,8 +1575,8 @@ func _get_node_visible_pixel_bounds(
 			return Rect2i()
 		var used: Rect2i = node.image.get_used_rect()
 		return Rect2i(node.origin + used.position, used.size) if used.has_area() else Rect2i()
-	var bounds := Rect2i()
-	var has_bounds := false
+	var bounds := Rect2i(Vector2i.ZERO, size) if node.albedo_opaque else Rect2i()
+	var has_bounds: bool = node.albedo_opaque
 	for child in node.children:
 		var child_bounds := _get_node_visible_pixel_bounds(child, true)
 		if not child_bounds.has_area():
@@ -1367,7 +1589,8 @@ func _get_node_visible_pixel_bounds(
 func _sample_composite_color(
 	layer_nodes: Array,
 	document_pixel: Vector2i,
-	ignore_top_level_visibility := false
+	ignore_top_level_visibility := false,
+	sample_size := Vector2i.ONE
 ) -> Color:
 	var destination := Color.TRANSPARENT
 	for index in range(layer_nodes.size() - 1, -1, -1):
@@ -1376,7 +1599,8 @@ func _sample_composite_color(
 			continue
 		var source := Color.TRANSPARENT
 		if node.is_group():
-			source = _sample_composite_color(node.children, document_pixel, false)
+			source = _sample_composite_color(node.children, document_pixel, false, sample_size)
+			source = AlbedoTint.color(source, node.albedo_tint, node.albedo_opaque and Rect2i(Vector2i.ZERO, size).has_point(document_pixel))
 		else:
 			var local_pixel: Vector2i = document_pixel - node.origin
 			if (
@@ -1387,6 +1611,22 @@ func _sample_composite_color(
 				and local_pixel.y < node.image.get_height()
 			):
 				source = node.image.get_pixelv(local_pixel)
+			if source.a == 0.0 and node.image and sample_size != Vector2i.ONE:
+				# A thumbnail pixel represents an area, not just one texel. Sparse
+				# marks on separate UV islands otherwise disappear between samples.
+				# Native alpha scans keep this bounded to the albedo image; never
+				# resample material channels or loop over full textures in GDScript.
+				var area := Rect2i(local_pixel, sample_size).intersection(Rect2i(Vector2i.ZERO, node.image.get_size()))
+				if area.has_area():
+					var patch: Image = node.image.get_region(area)
+					var used := Rect2i() if patch.is_invisible() else patch.get_used_rect()
+					if used.has_area():
+						source = patch.get_pixelv(used.position + used.size / 2)
+						if source.a == 0.0:
+							# The first occupied row always contains a visible texel,
+							# even when the center of an island's bounds is a hole.
+							var row := patch.get_region(Rect2i(used.position, Vector2i(used.size.x, 1)))
+							source = row.get_pixelv(row.get_used_rect().position)
 		source.a *= node.opacity
 		destination = destination.blend(source)
 	return destination
@@ -1434,7 +1674,7 @@ func _scale_node_images(node, new_size: Vector2i, interpolation: int) -> void:
 			node.text_recipe.box[i] = roundi(float(node.text_recipe.box[i]) * (scale.x if i % 2 == 0 else scale.y))
 		node.text_recipe.box[2] = maxi(1, int(node.text_recipe.box[2]))
 		node.text_recipe.box[3] = maxi(1, int(node.text_recipe.box[3]))
-		node.text_recipe.font_size = clampi(roundi(float(node.text_recipe.font_size) * scale.y), 1, 512)
+		node.text_recipe.font_size = clampi(roundi(float(node.text_recipe.font_size) * scale.y), 1, ToolLimits.MAX_TEXT_SIZE)
 		node.image = preload("res://addons/GDDraw/gddraw_text_recipe.gd").render(node.text_recipe, next_layer_size, node.text_mask)
 	if node.is_gradient_layer():
 		for key in ["start", "end"]:
@@ -1565,6 +1805,7 @@ func _composite_nodes(
 		if node.is_group():
 			var group_image := _make_transparent_layer_image(destination.get_size())
 			_composite_nodes(group_image, node.children, override_layer_id, override_image, override_origin, destination_origin)
+			AlbedoTint.apply(group_image, node.albedo_tint, node.albedo_opaque, Rect2i(-destination_origin, size))
 			_blend_with_opacity(destination, group_image, node.opacity, destination_origin, destination_origin)
 		else:
 			var source: Image = override_image if node.id == override_layer_id and override_image else node.image
@@ -1655,6 +1896,10 @@ func _normalize_layer_image(source: Image) -> Image:
 
 
 func _validate_node_images(node) -> bool:
+	if not AlbedoTint.valid(node.albedo_tint, node.albedo_opaque, node.is_group()): return false
+	if not MaterialPayload.Source.valid_unit(node.opacity): return false
+	if node.is_material_layer(): return _refresh_material_node(node)
+	if not node.is_paint_layer() and not node.is_group(): return false
 	if node.is_text_layer() and not preload("res://addons/GDDraw/gddraw_text_recipe.gd").valid_recipe(node.text_recipe): return false
 	if node.is_text_layer() and node.text_mask and (not node.image or node.text_mask.get_size() != node.image.get_size()): return false
 	if node.is_paint_layer():
@@ -1692,6 +1937,7 @@ func _replace_node_state_image(node_states: Array, node_id: String, replacement:
 		if not node_state is Dictionary:
 			continue
 		if str(node_state.get("id", "")) == node_id:
+			if int(node_state.get("kind", -1)) == LayerNode.Kind.MATERIAL: return true
 			var current_origin: Vector2i = node_state.get("origin", Vector2i.ZERO)
 			var current_eraser: Image = node_state.get("eraser_source", null)
 			node_state["image"] = replacement.duplicate()

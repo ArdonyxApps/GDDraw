@@ -2,7 +2,7 @@
 extends EditorPlugin
 
 const DOCK_SCENE_PATH := "res://addons/GDDraw/gddraw_dock.tscn"
-const PLUGIN_VERSION := "0.4.0"
+const PLUGIN_VERSION := "0.5.0"
 const DOCK_META_KEY := "gddraw_bottom_panel_dock"
 const ADDON_PATH_PREFIX := "res://addons/GDDraw/"
 const MINIMUM_BOTTOM_PANEL_HEIGHT := 360.0
@@ -13,6 +13,27 @@ var _bottom_panel_button: Button
 
 func _enter_tree() -> void:
 	_cleanup_orphaned_docks()
+	# A freshly installed addon has no imported SVG resources yet. Loading the
+	# dock during plugin activation would compile its icon preloads too early.
+	# Start from an ordinary frame after EditorFileSystem finishes indexing and
+	# importing, rather than a deferred callback that can flush progress dialogs.
+	set_process(true)
+
+
+func _process(_delta: float) -> void:
+	if is_instance_valid(_dock):
+		set_process(false)
+		return
+	var filesystem := get_editor_interface().get_resource_filesystem()
+	if not filesystem or filesystem.is_scanning(): return
+	if filesystem.has_method("is_importing") and filesystem.call("is_importing"): return
+	var icon := ADDON_PATH_PREFIX + "icons/info/info_0.svg"
+	if filesystem.get_file_type(icon).is_empty() or not ResourceLoader.exists(icon, "Texture2D"): return
+	set_process(false)
+	_load_dock()
+
+
+func _load_dock() -> void:
 	_dock = _make_dock()
 	if not _dock:
 		_dock = _make_dock_load_error("Could not instantiate GDDraw dock.")
@@ -24,10 +45,11 @@ func _enter_tree() -> void:
 		_dock.call("setup", self)
 	_bottom_panel_button = add_control_to_bottom_panel(_dock, "GDDraw")
 	make_bottom_panel_item_visible(_dock)
-	call_deferred("_initialize_dock")
+	_initialize_dock()
 
 
 func _exit_tree() -> void:
+	set_process(false)
 	if _dock:
 		remove_control_from_bottom_panel(_dock)
 		_dock.queue_free()

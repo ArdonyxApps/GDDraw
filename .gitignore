@@ -18,17 +18,23 @@ mono_crash.*.json
 # GDDraw-generated user content
 /gddraw/
 
+# Materials Folder
+bk_assets/*
+
 # Local Godot development and test content
-/local_test/
-/tests/*
-!/tests/test_cross_object_gesture.gd
-!/tests/test_panel_host.gd
-!/tests/test_palettes.gd
-!/tests/test_gradients.gd
-!/tests/test_text_layers.gd
-!/tests/test_layer_workflows.gd
-!/tests/test_palette_startup.gd
+/local_test/*
+!/local_test/.gdignore
+tests/*
+!/tests/test_blend_models.gd
+!/tests/blend_model_fixture.gd
+!/tests/test_material_emission.gd
+!/tests/test_shortcut_focus.gd
+!/tests/test_screen_capture.gd
+!/tests/test_clipboard_interop.gd
 /resources/
+
+# BlendKit Plugin
+/addons/blendkit/*
 
 # Local Godot AI/MCP editor integration
 /addons/godot_ai/

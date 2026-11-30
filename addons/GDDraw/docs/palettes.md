@@ -18,9 +18,10 @@ The toolbar has **+ New**, **Save**, the palette selector, and an action menu.
 - An asterisk beside the palette name marks unsaved changes. Drafts are retained
   in the project collection across reloads. Switching away offers Save, Discard,
   or Cancel; discarding a never-saved new palette removes its draft.
-- **Save** offers **Save Changes** and **Save as New Palette**. New and imported
-  palettes save RGBA HEX files in the configured folder. Other formats' original
-  files stay intact. Save Changes on a HEX palette writes its existing file. Save as New asks
+- **Save** offers **Save Changes** and **Save Copy**. New and imported
+  palettes save RGBA HEX files at a chosen location. Copy destinations start beside
+  the source, or in the configured palette folder for new and bundled palettes.
+  Other formats' original files stay intact. Save Changes on a HEX palette writes its existing file. Save Copy asks
   for a name and creates a distinct palette ID. Existing unrelated files require
   replacement confirmation. Files belonging to another loaded palette must be
   edited through that palette. External changes block a stale overwrite.
@@ -37,8 +38,10 @@ The toolbar has **+ New**, **Save**, the palette selector, and an action menu.
 ### Palette folder and HEX files
 
 **Preferences > Files > Palettes** defaults to `res://gddraw/palettes` and accepts
-project or absolute folders outside the plugin package. Startup and **Rescan
-Palette Folder** read HEX, TXT, GPL, and legacy `.gddrawpalette` files directly in that folder.
+project or absolute folders outside the plugin package. **Add folder…**
+includes other project or filesystem locations. Startup and **Rescan Palettes**
+read HEX, TXT, GPL, and legacy `.gddrawpalette` files recursively across these folders,
+without copying or moving their source files. Overlapping roots are deduplicated.
 Missing folders are created only on save. Invalid files report warnings without
 blocking valid files. Repeated scans update known sources; dirty drafts are kept.
 Successful saves, exports, and imports automatically rescan this folder, refresh
@@ -184,10 +187,13 @@ after a color is rejected. Unsupported formats are not inferred from content.
 
 ## Project storage and removal
 
-Parsed palettes live in `res://gddraw/palettes/collection.json`, separate from
-artwork and panel layout. No source file is needed after import. Same-named
-imports get distinct IDs and names such as `Studio (2)`. Successful import
-selects the new palette for viewing. The active palette and collection order
+Palette references, cached colors, and unsaved drafts live in
+`res://gddraw/palettes/collection.json`, separate from artwork and panel layout.
+Drag a palette file into the panel or use Import to link it without moving it.
+Adding the same file selects its existing entry; different files with the same
+name get distinct IDs and names such as `Studio (2)`. Project paths use `res://`
+so the collection can move with the project; sources outside the project use
+absolute paths. The active palette and collection order
 survive editor restart. The collection supports up to 256 palettes and 64 MiB
 of normalized JSON; exceeding either limit rejects the operation.
 
@@ -198,12 +204,21 @@ data blocks changes and reports an error rather than overwriting it. Repair or
 move that file, then reopen GDDraw. An external collection change also blocks
 stale writes until reopening.
 
-Removal asks for confirmation and removes only the managed project copy.
+Save dialogs show the source or destination path. Palette text
+formats do not have Godot material UIDs. Moves through Godot update their paths;
+files moved outside Godot may need **Locate File…** in the panel menu. Missing sources retain cached colors.
+Source fingerprints detect changes: clean palettes refresh on startup, rescan, or
+project filesystem changes, while unsaved edits are preserved. Conflicts and missing
+sources appear in an information icon only when attention is needed. Save Copy preserves both versions;
+discarding edits and rescanning adopts the source version. GPL, TXT, and legacy
+palette edits save as HEX copies because GDDraw does not write those source formats.
+
+Removal asks for confirmation and removes only the library reference and cached draft.
 Cancel keeps it. The original import file is never deleted. Removing the active
 palette shows the next palette in collection order, or the previous one when
 removing the last entry. Removing the sole palette returns to the empty state.
-If its source remains in the configured scan folder, a later scan can import it
-again. Move that source out of the scan folder to stop automatic discovery.
+Removed sources stay excluded from later scans. Drag or import the source again
+to add it back.
 
 Move Palettes using the same tabs, placement menus, splits, collapse/reopen,
 and **View > Reset Panel Layout** as Layers. The selected palette, remembered

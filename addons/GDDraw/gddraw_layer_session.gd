@@ -305,7 +305,7 @@ func restore_state(state: Dictionary) -> bool:
 	for target in restored_targets:
 		if target.target_id == restored_active_id:
 			active_exists = true
-		break
+			break
 	if not active_exists:
 		restored_active_id = restored_targets[0].target_id
 	session_kind = str(state.get("session_kind", "2d"))
@@ -347,6 +347,7 @@ func _make_layered_fingerprint() -> String:
 		parts.push_back(target.owner_group_id)
 		parts.push_back(target.label)
 		parts.push_back(target.channel_id)
+		parts.push_back(_canonical_variant(target.channel_defaults))
 		parts.push_back(str(target.size))
 		parts.push_back(_canonical_variant(target.binding))
 		parts.push_back(target.selected_layer_id)
@@ -360,6 +361,8 @@ func _append_layer_fingerprint(parts: PackedStringArray, nodes: Array) -> void:
 		parts.push_back("node")
 		parts.push_back(node.id)
 		parts.push_back(str(node.kind))
+		if node.is_material_layer():
+			parts.push_back(node.material_payload.get_fingerprint())
 		if node.is_text_layer():
 			parts.push_back(JSON.stringify(node.text_recipe))
 			parts.push_back(_image_fingerprint(node.text_mask))
@@ -370,7 +373,12 @@ func _append_layer_fingerprint(parts: PackedStringArray, nodes: Array) -> void:
 		parts.push_back(str(node.visible))
 		parts.push_back(str(node.opacity))
 		parts.push_back(str(node.locked))
-		if node.is_paint_layer():
+		if node.albedo_tint != Color.WHITE or node.albedo_opaque:
+			parts.push_back("albedo_effect=" + var_to_str(node.albedo_tint))
+			parts.push_back(str(node.albedo_opaque))
+		if node.is_material_layer():
+			parts.push_back(str(node.origin))
+		elif node.is_paint_layer():
 			parts.push_back(str(node.origin))
 			parts.push_back(_image_fingerprint(node.image))
 			parts.push_back(_image_fingerprint(node.eraser_source))

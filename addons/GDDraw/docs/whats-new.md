@@ -2,6 +2,10 @@
 
 New features, improvements, and fixes in GDDraw, with the latest version first. Scroll down for earlier releases.
 
+## 0.5.1 — Updater restart fix
+
+- Fixed a rollback that could occur when Godot imported GDDraw's icons during an update restart. After GDDraw verifies the installed update, **What's New** opens automatically.
+
 ## 0.5.0 — Material painting, smarter imports, and model tools
 
 Paint complete materials, including self-lit emissive details, in 2D and on compatible 3D objects. Import packed textures from `.blend` files without installing Blender, and create paint-ready objects without leaving GDDraw.

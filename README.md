@@ -1,6 +1,6 @@
 # GDDraw
 
-GDDraw 0.5.0 is a Godot editor plugin for layered artwork and material painting in 2D and on supported 3D surfaces without leaving the editor. Paint Albedo, Roughness, Metallic, Normal, AO, and Height together, then export reusable Godot materials.
+GDDraw 0.5.0 is a Godot editor plugin for layered artwork and material painting in 2D and on supported 3D surfaces. Paint Albedo, Roughness, Metallic, Normal, Ambient Occlusion, Height, and Emission together, then export reusable Godot materials.
 
 ## Requirements
 
@@ -46,7 +46,11 @@ For an Asset Store package, `addons/GDDraw` is the package boundary. Do not incl
 - Undo/redo and exact dirty-state tracking for independent 2D documents.
 - A shared Layers panel with type indicators, multi-selection, bulk actions, nested-group moves, and editable `.gddraw` project files. Pixel tools automatically create paint layers above selected editable tool layers.
 - Reorderable panel tabs and horizontal/vertical splits, with independent panel toggles and saved workspace placement. Tools preferences collect Brush, Gradient, and Text defaults.
-- Multi-object albedo painting for `MeshInstance3D` and supported single-material CSG geometry with triangle UVs. Continuous Brush/Eraser gestures can cross texture targets as one undoable action.
+- Color and Material painting on compatible 3D surfaces. Brush and Eraser strokes can cross compatible texture targets as one undoable action.
+- A material library that imports individual images, folders, ZIP packs, and packed textures from `.blend` files. GDDraw suggests channel assignments for review and can link existing Godot materials.
+- Material exports that save channel textures and a reusable `.tres`. **Export & Assign** applies the material to the 3D targets listed in the export review.
+- Paint-ready CSG shapes and meshes with configurable texture resolution and geometry detail. Import FBX, GLB, glTF, or supported static `.blend` models directly into the 3D view.
+- Desktop region capture and image paste on supported desktop platforms. Position, scale, and rotate a pasted image before confirming it.
 - 2D, 3D, and linked split views with UV overlays and editor-style 3D navigation.
 - Protected session replacement, save/discard/cancel flows, 2D workspace restoration, and editor undo/redo for material or texture assignment.
 - A staged stable-release updater in the Help menu with explicit download and Install and Restart consent.
@@ -97,11 +101,11 @@ Node creation, ownership, material/texture assignment, collision configuration, 
 
 ## Quick Start: Paint a 3D Surface Texture
 
-1. Select a `MeshInstance3D`, a supported material-bearing CSG shape, or a parent containing one.
-2. Switch GDDraw to 3D or Split view and choose **Use Selected 3D Object**. You can also drag a Scene-tree node into the 3D pane.
-3. Choose one surface, the selected hierarchy, or all selected objects. GDDraw previews the compatible targets before opening them; missing materials or textures are created only after explicit confirmation.
-4. Paint any imported object. Hold Brush or Eraser across imported objects and compatible texture targets; the whole gesture is one undo action. Target Lock restricts painting to the active target.
-5. Use **Save** or **Save As** for flattened target PNGs and **Save Layered Project** for the complete editable multi-object session.
+1. Open GDDraw and switch to 3D or Split view.
+2. Select a `MeshInstance3D`, a supported CSG shape, or a parent containing one and choose **Use Selected 3D Object**. You can also drag a node from the Scene tree.
+3. Choose one surface, the selected hierarchy, or all selected objects. GDDraw previews the compatible targets and asks before creating missing materials or textures. To start from scratch, use **Create CSG…** or **Create Mesh…** in the empty 3D view.
+4. Choose **Color** to paint albedo or **Material** to paint material channels together with Brush, Eraser, or Fill. Target Lock restricts painting to the active target.
+5. Save Color targets as flattened PNGs or use **Export & Assign** for Material targets, then save the Godot scene to keep the assignment. Use **Save Layered Project** to preserve the editable multi-object session.
 
 Starting a 3D session preserves the independent 2D workspace. Unsaved 2D or 3D changes are guarded by save/discard/cancel prompts.
 
@@ -124,9 +128,9 @@ The 3D preview's lighting, perspective grid, transform gizmo, and transform rese
 ## Known Limitations
 
 - Overlapping UV shells can make linked 2D-to-3D hover highlight a hidden or rear surface.
-- 3D painting is limited to albedo textures on `StandardMaterial3D` targets and supported single-material CSG generated geometry with usable triangle UVs.
-- Scene objects or material slots using the same existing PNG share one coordinated paint target and layer stack, so the shared destination is saved once and every bound preview updates together.
-- `CSGTorus3D` creation is deferred: Godot's generated torus seam triangles wrap from near 1 back to 0 on both UV axes, causing interpolation across unrelated texture regions and unsafe deterministic paint hits at those seams.
+- 3D Material painting requires usable UV1 coordinates and a supported opaque `StandardMaterial3D` or an unmodified GDDraw displacement material. Material tools edit coverage shared by all channels.
+- Objects or material slots that share an albedo texture and compatible surface settings can share a paint target and layer stack. Different surface settings can give the same texture separate stacks.
+- **Create Mesh…** supports `TorusMesh`. `CSGTorus3D` creation is deferred because its generated UV seams can produce unreliable paint hits.
 - Unsupported shader materials, texture channels, and multi-material CSG results must be prepared outside GDDraw.
 - Spatially distinct mirrored/shared UV pieces can be painted from a ray-selected 3D surface and may display the same pixels on every sharing piece; coincident mappings that cannot be ray-disambiguated are rejected.
 - Split mode and Preferences can crowd narrow bottom-panel layouts.

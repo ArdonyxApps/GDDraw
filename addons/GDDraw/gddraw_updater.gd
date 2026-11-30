@@ -631,7 +631,7 @@ func recover_incomplete_transaction() -> Dictionary:
 		_fail(last_recovery_result.message, false)
 		return last_recovery_result
 	var target_manifest = transaction.get("target_manifest", {})
-	if target_manifest is Dictionary and bool(validate_staged_manifest(target_manifest, _plugin_root).get("ok", false)):
+	if target_manifest is Dictionary and bool(validate_staged_manifest(target_manifest, _plugin_root, true).get("ok", false)):
 		transaction.state = "completed"
 		transaction.completed_at = Time.get_datetime_string_from_system(true)
 		var completed_path := _update_root.path_join("completed-%s.json" % str(transaction.get("id", _unique_token())))
@@ -653,12 +653,12 @@ func recover_incomplete_transaction() -> Dictionary:
 	return last_recovery_result
 
 
-func validate_staged_manifest(manifest: Dictionary, root_override := "") -> Dictionary:
+func validate_staged_manifest(manifest: Dictionary, root_override := "", allow_svg_import_sidecars := false) -> Dictionary:
 	if manifest.is_empty() or not manifest.get("files", []) is Array:
 		return {"ok": false, "message": "The staging manifest is invalid."}
 	var root := root_override if not root_override.is_empty() else str(manifest.get("package_dir", ""))
 	var prefix := PACKAGE_PREFIX
-	if root.is_empty() or not _verify_file_manifest(root, manifest.files, true, prefix):
+	if root.is_empty() or not _verify_file_manifest(root, manifest.files, true, prefix, allow_svg_import_sidecars):
 		return {"ok": false, "message": "The staged package no longer matches its validated manifest."}
 	var version := read_package_version(root)
 	if version != str(manifest.get("target_version", "")):
@@ -782,7 +782,7 @@ func _collect_files(root: String, current: String, output: Array[String]) -> voi
 		output.push_back(current.path_join(file_name).trim_prefix(root + "/"))
 
 
-func _verify_file_manifest(root: String, manifest: Array, require_exact := true, strip_prefix := "") -> bool:
+func _verify_file_manifest(root: String, manifest: Array, require_exact := true, strip_prefix := "", allow_svg_import_sidecars := false) -> bool:
 	var expected: Array[String] = []
 	for value in manifest:
 		if not value is Dictionary:
@@ -803,11 +803,30 @@ func _verify_file_manifest(root: String, manifest: Array, require_exact := true,
 	if require_exact:
 		var actual: Array[String] = []
 		_collect_files(root, root, actual)
+		if allow_svg_import_sidecars:
+			# Godot can import the shipped SVG icons before the restarted dock runs recovery.
+			actual = actual.filter(func(relative: String) -> bool:
+				return not _is_svg_import_sidecar(root, relative, expected)
+			)
 		actual.sort()
 		expected.sort()
 		if actual != expected:
 			return false
 	return true
+
+
+func _is_svg_import_sidecar(root: String, relative: String, expected: Array[String]) -> bool:
+	if not relative.ends_with(".svg.import"):
+		return false
+	var source := relative.trim_suffix(".import")
+	if source not in expected or relative in expected:
+		return false
+	var config := ConfigFile.new()
+	if config.load(root.path_join(relative)) != OK:
+		return false
+	return config.get_value("remap", "importer", "") == "texture" \
+		and config.get_value("remap", "type", "") == "CompressedTexture2D" \
+		and config.get_value("deps", "source_file", "") == ProjectSettings.localize_path(root.path_join(source))
 
 
 func _write_bytes(path: String, bytes: PackedByteArray) -> bool:

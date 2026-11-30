@@ -1,10 +1,10 @@
 # GDDraw
 
-GDDraw 0.5.0 is a Godot editor plugin for layered artwork and material painting in 2D and on supported 3D surfaces. Paint Albedo, Roughness, Metallic, Normal, Ambient Occlusion, Height, and Emission together, then export reusable Godot materials.
+GDDraw 0.5.1 is a Godot editor plugin for layered artwork and material painting in 2D and on supported 3D surfaces. Paint Albedo, Roughness, Metallic, Normal, Ambient Occlusion, Height, and Emission together, then export reusable Godot materials.
 
 ## Requirements
 
-- Godot 4.4 or later. GDDraw 0.5.0 has been tested on Godot 4.4 and 4.7.
+- Godot 4.4 or later. GDDraw has been tested on Godot 4.4 and 4.7.
 - A desktop editor build. Clipboard and native file-dialog behavior can vary by operating system.
 
 ## Documentation

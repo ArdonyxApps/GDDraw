@@ -31,6 +31,7 @@ tests/*
 !/tests/test_shortcut_focus.gd
 !/tests/test_screen_capture.gd
 !/tests/test_clipboard_interop.gd
+!/tests/test_update_recovery.gd
 /resources/
 
 # BlendKit Plugin

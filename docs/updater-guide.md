@@ -100,7 +100,7 @@ Installation success does not mean the new release is active. The update becomes
 
 On startup:
 
-- A complete, validated target finalizes the transaction.
+- A complete, validated target finalizes the transaction. Recovery checks the size and hash of every shipped file and allows the texture import sidecars that Godot creates for packaged SVGs during startup.
 - An incomplete or invalid target is rolled back when a verified backup exists.
 - If neither the target nor backup validates, GDDraw stops destructive recovery, preserves all staged and backup data, and presents manual recovery information.
 

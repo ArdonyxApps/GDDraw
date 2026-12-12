@@ -8,6 +8,9 @@ signal menu_created(button: MenuButton)
 const Group := preload("res://addons/GDDraw/gddraw_panel_group.gd")
 const LAYOUT_VERSION := 2
 const METADATA_KEY := "right_panel_layout"
+const WORKSPACE_METADATA_KEY := "workspace_panel_layout"
+const VIEW_2D := "viewport_2d"
+const VIEW_3D := "viewport_3d"
 const RAIL_WIDTH := 34.0
 const DEFAULT_WIDTH := 280.0
 
@@ -27,10 +30,14 @@ var _generation := 0
 var _scroll_states: Dictionary = {}
 var _temporary_layout: Dictionary = {}
 var _temporary_id := ""
+var _workspace: bool
+var _viewport_axis := "horizontal"
+var _viewport_ratios := {"horizontal": 0.5, "vertical": 0.5}
 
 
-func _init() -> void:
-	name = "Right Panel Host"
+func _init(workspace := false) -> void:
+	_workspace = workspace
+	name = "Workspace Panel Host" if workspace else "Right Panel Host"
 	size_flags_horizontal = SIZE_EXPAND_FILL
 	size_flags_vertical = SIZE_EXPAND_FILL
 	add_theme_stylebox_override("panel", StyleBoxEmpty.new())
@@ -54,6 +61,7 @@ func _init() -> void:
 	viewport.size_flags_vertical = SIZE_EXPAND_FILL
 	viewport.follow_focus = true
 	row.add_child(viewport)
+	if _workspace: row.move_child(viewport, 0)
 	parking = Control.new()
 	parking.hide()
 	add_child(parking)
@@ -98,13 +106,19 @@ func register_panel(id: String, title: String, icon: Texture2D, content: Control
 	return true
 
 
+func add_rail_divider() -> void:
+	var divider := HSeparator.new()
+	divider.custom_minimum_size.y = 6
+	rail.add_child(divider)
+
+
 func open_temporary_panel(id: String, title: String, icon: Texture2D, content: Control, rail_button: Button = null, activate := true) -> void:
 	if _temporary_id == id: return
 	if not _temporary_id.is_empty(): close_temporary_panel()
 	_temporary_layout = describe_layout()
 	_temporary_id = id
 	register_panel(id, title, icon, content, Vector2(240, 200), rail_button)
-	var group: Dictionary = get_panel_groups()[0]
+	var group: Dictionary = group_for_panel("layers") if _workspace else get_panel_groups()[0]
 	group.tabs.append(id)
 	if activate: activate_panel(id)
 	else:
@@ -113,6 +127,14 @@ func open_temporary_panel(id: String, title: String, icon: Texture2D, content: C
 
 func close_temporary_panel(restore_layout := true) -> void:
 	if _temporary_id.is_empty(): return
+	if _workspace:
+		var id := _temporary_id
+		var group := group_for_panel(id)
+		_remove_temporary_tab(group)
+		_temporary_id = ""
+		_temporary_layout = {}
+		unregister_panel(id)
+		return
 	if is_panel_active(_temporary_id): restore_layout = true
 	if not restore_layout:
 		var id := _temporary_id
@@ -166,10 +188,20 @@ func restore_layout(settings: Object = null, legacy_width: Variant = DEFAULT_WID
 		legacy_expanded = settings.get_project_metadata("GDDraw", "layers_panel_expanded", legacy_expanded)
 	# EditorSettings treats null as "no default" and logs an error for a missing key.
 	var saved: Variant = settings.get_project_metadata("GDDraw", METADATA_KEY, {}) if settings else {}
+	if _workspace:
+		var workspace: Variant = settings.get_project_metadata("GDDraw", WORKSPACE_METADATA_KEY, {}) if settings else {}
+		if workspace is Dictionary and not workspace.is_empty() and restore_description(workspace):
+			return true
+		if settings:
+			_viewport_axis = "vertical" if settings.get_project_metadata("GDDraw", "split_vertical", false) == true else "horizontal"
+			for axis in _viewport_ratios:
+				var ratio: Variant = settings.get_project_metadata("GDDraw", "split_%s_ratio_v2" % axis, 0.5)
+				_viewport_ratios[axis] = clampf(float(ratio), 0.2, 0.8) if _valid_number(ratio) else 0.5
+		return restore_description(saved, legacy_width, legacy_expanded, true)
 	return restore_description(saved, legacy_width, legacy_expanded)
 
 
-func restore_description(saved: Variant, legacy_width: Variant = DEFAULT_WIDTH, legacy_expanded: Variant = false) -> bool:
+func restore_description(saved: Variant, legacy_width: Variant = DEFAULT_WIDTH, legacy_expanded: Variant = false, migrate_sidebar := false) -> bool:
 	_capture_scroll_states()
 	var valid := false
 	var normalized: Dictionary = {}
@@ -177,15 +209,26 @@ func restore_description(saved: Variant, legacy_width: Variant = DEFAULT_WIDTH, 
 		var seen := {}
 		var groups := {}
 		normalized = _validate_node(saved.get("root"), seen, groups, 0, saved.version == 1)
-		valid = not normalized.is_empty() and _valid_number(saved.get("width"))
+		var workspace_description := _workspace and not migrate_sidebar
+		var has_required_fields := (
+			seen.has(VIEW_2D) and seen.has(VIEW_3D) if workspace_description else _valid_number(saved.get("width"))
+		)
+		valid = not normalized.is_empty() and has_required_fields
 		if valid:
 			# Newly registered / previously missing clients remain reachable as tabs.
 			var first := _groups_in(normalized)[0] as Dictionary
+			if _workspace and not migrate_sidebar:
+				for group in _groups_in(normalized):
+					if "layers" in group.tabs:
+						first = group
+						break
 			for id in panels:
+				if migrate_sidebar and id in [VIEW_2D, VIEW_3D]: continue
 				if not seen.has(id):
 					first.tabs.append(id)
 					first.closed.append(id)
-			dock_width = clampf(float(saved.width), DEFAULT_WIDTH, 1600)
+			if not workspace_description:
+				dock_width = clampf(float(saved.width), DEFAULT_WIDTH, 1600)
 	if valid:
 		layout = normalized
 	else:
@@ -193,9 +236,44 @@ func restore_description(saved: Variant, legacy_width: Variant = DEFAULT_WIDTH, 
 		layout = _default_layout(legacy_expanded if legacy_expanded is bool else false)
 		if not layout.is_empty() and layout.visible:
 			layout.closed = layout.tabs.slice(1)
+	if _workspace:
+		if valid and not migrate_sidebar:
+			_restore_viewport_defaults(saved)
+		else:
+			# Old sidebar trees keep their own tabs, collapsed groups and split ratios.
+			# Move the old sidebar width into the workspace's horizontal split.
+			var sidebar := layout if valid else _default_layout(false, _sidebar_panels())
+			if not valid and legacy_expanded == true and "layers" in sidebar.tabs:
+				sidebar.closed.erase("layers")
+				sidebar.active = "layers"
+				_sync_group(sidebar)
+			layout = _workspace_layout(sidebar)
 	_render()
 	# Loading is read-only. The first actual layout operation writes the migration.
 	return valid
+
+
+func _restore_viewport_defaults(saved: Dictionary) -> void:
+	var ratios: Variant = saved.get("viewport_ratios", {})
+	if ratios is Dictionary:
+		for axis in _viewport_ratios:
+			var ratio: Variant = ratios.get(axis)
+			if _valid_number(ratio):
+				_viewport_ratios[axis] = clampf(float(ratio), 0.1, 0.9)
+	var axis: Variant = saved.get("viewport_axis")
+	if axis in _viewport_ratios: _viewport_axis = axis
+
+
+func _sidebar_panels() -> Array:
+	return panels.keys().filter(func(id: String) -> bool: return id not in [VIEW_2D, VIEW_3D])
+
+
+func _workspace_layout(sidebar: Dictionary) -> Dictionary:
+	var views := {"type": "split", "axis": _viewport_axis, "ratio": _viewport_ratios[_viewport_axis],
+		"first": _default_layout(true, [VIEW_2D], "canvas_2d"),
+		"second": _default_layout(false, [VIEW_3D], "canvas_3d")}
+	return {"type": "split", "axis": "horizontal", "ratio": 0.5, "end_size": dock_width - RAIL_WIDTH,
+		"first": views, "second": sidebar}
 
 
 func _valid_number(value: Variant) -> bool:
@@ -236,13 +314,17 @@ func _validate_node(value: Variant, seen: Dictionary, groups: Dictionary, depth:
 		var first := _validate_node(value.get("first"), seen, groups, depth + 1, legacy)
 		var second := _validate_node(value.get("second"), seen, groups, depth + 1, legacy)
 		if first.is_empty() or second.is_empty(): return {}
-		return {"type": "split", "axis": value.axis, "ratio": clampf(value.ratio, 0.1, 0.9), "first": first, "second": second}
+		var split := {"type": "split", "axis": value.axis, "ratio": clampf(value.ratio, 0.1, 0.9), "first": first, "second": second}
+		if _workspace and value.axis == "horizontal" and _valid_number(value.get("end_size")):
+			split.end_size = clampf(float(value.end_size), 0, 1600)
+		return split
 	return {}
 
 
-func _default_layout(expanded: bool) -> Dictionary:
-	if panels.is_empty(): return {}
-	return {"type": "group", "id": "main", "tabs": panels.keys(), "closed": [] if expanded else panels.keys(), "active": panels.keys()[0], "visible": expanded}
+func _default_layout(expanded: bool, ids: Array = [], id := "main") -> Dictionary:
+	if ids.is_empty(): ids = panels.keys()
+	if ids.is_empty(): return {}
+	return {"type": "group", "id": id, "tabs": ids, "closed": [] if expanded else ids.duplicate(), "active": ids[0], "visible": expanded}
 
 
 func open_tabs(group: Dictionary) -> Array:
@@ -267,7 +349,13 @@ func is_panel_open(id: String) -> bool:
 
 
 func describe_layout() -> Dictionary:
-	return {"version": LAYOUT_VERSION, "width": dock_width, "root": layout.duplicate(true)}
+	var description := {"version": LAYOUT_VERSION, "root": layout.duplicate(true)}
+	if _workspace:
+		description.viewport_axis = _viewport_axis
+		description.viewport_ratios = _viewport_ratios.duplicate()
+	else:
+		description.width = dock_width
+	return description
 
 
 func get_panel_groups() -> Array:
@@ -352,8 +440,13 @@ func collapse_group(id: String) -> void:
 
 func reset_layout() -> void:
 	_capture_scroll_states()
-	layout = _default_layout(true)
 	dock_width = DEFAULT_WIDTH
+	if _workspace:
+		_viewport_axis = "horizontal"
+		_viewport_ratios = {"horizontal": 0.5, "vertical": 0.5}
+		layout = _workspace_layout(_default_layout(true, _sidebar_panels()))
+	else:
+		layout = _default_layout(true)
 	_changed()
 
 
@@ -367,7 +460,66 @@ func accepts_drag(data: Variant) -> bool:
 	return data is Dictionary and data.get("gddraw_panel_host") == get_instance_id() and panels.has(data.get("panel_id"))
 
 
+func show_viewports(show_2d: bool, show_3d: bool) -> void:
+	var view_2d := group_for_panel(VIEW_2D)
+	var view_3d := group_for_panel(VIEW_3D)
+	if show_2d and show_3d and view_2d.id == view_3d.id:
+		split_viewports(_viewport_axis)
+		return
+	_capture_scroll_states()
+	_set_viewport_open(view_2d, VIEW_2D, show_2d)
+	_set_viewport_open(view_3d, VIEW_3D, show_3d)
+	_changed()
+
+
+func _set_viewport_open(group: Dictionary, id: String, opened: bool) -> void:
+	if opened:
+		group.closed.erase(id)
+		group.active = id
+	elif id not in group.closed:
+		group.closed.append(id)
+	_sync_group(group)
+
+
+func split_viewports(axis: String) -> void:
+	var split := _find_viewport_split(layout)
+	var use_saved_size: bool = split.is_empty() or split.axis != axis
+	if split.is_empty():
+		_move_panel(VIEW_3D, group_for_panel(VIEW_2D).id, "right" if axis == "horizontal" else "bottom", -1)
+		split = _find_viewport_split(layout)
+	if not split.is_empty() and use_saved_size:
+		split.axis = axis
+		split.erase("end_size")
+		split.ratio = _viewport_ratios[axis] if VIEW_2D in split.first.tabs else 1.0 - _viewport_ratios[axis]
+	_viewport_axis = axis
+	show_viewports(true, true)
+
+
+func viewport_split_axis() -> String:
+	return _find_viewport_split(layout).get("axis", "")
+
+
+func _find_viewport_split(node: Dictionary) -> Dictionary:
+	if node.get("type") != "split": return {}
+	if _is_viewport_split(node): return node
+	var first := _find_viewport_split(node.first)
+	return _find_viewport_split(node.second) if first.is_empty() else first
+
+
+func _is_viewport_split(node: Dictionary) -> bool:
+	if node.first.type != "group" or node.second.type != "group": return false
+	var first: Array = node.first.tabs
+	var second: Array = node.second.tabs
+	return (VIEW_2D in first and VIEW_3D in second) or (VIEW_3D in first and VIEW_2D in second)
+
+
 func move_panel(id: String, destination_id: String, zone := "tab", insertion_index := -1) -> bool:
+	if not _move_panel(id, destination_id, zone, insertion_index): return false
+	_changed()
+	return true
+
+
+func _move_panel(id: String, destination_id: String, zone: String, insertion_index: int) -> bool:
 	if zone not in ["tab", "left", "right", "top", "bottom"]: return false
 	var source := group_for_panel(id)
 	var destination: Dictionary = {}
@@ -386,7 +538,6 @@ func move_panel(id: String, destination_id: String, zone := "tab", insertion_ind
 			_capture_scroll_states()
 			source.tabs.erase(id)
 			source.tabs.insert(new_index, id)
-			_changed()
 			return true
 		if source.tabs.size() == 1: return false
 	_capture_scroll_states()
@@ -408,7 +559,6 @@ func move_panel(id: String, destination_id: String, zone := "tab", insertion_ind
 			"first": new_group if zone in ["left", "top"] else old,
 			"second": old if zone in ["left", "top"] else new_group})
 	layout = _prune(layout)
-	_changed()
 	return true
 
 
@@ -444,9 +594,26 @@ func _changed() -> void:
 
 
 func _save() -> void:
-	if not _temporary_id.is_empty(): return
 	if is_instance_valid(_settings):
-		_settings.set_project_metadata("GDDraw", METADATA_KEY, describe_layout())
+		if not _workspace and not _temporary_id.is_empty(): return
+		var saved := describe_layout()
+		if not _temporary_id.is_empty():
+			for group in _groups_in(saved.root):
+				_remove_temporary_tab(group)
+			saved.root = _prune(saved.root)
+		_settings.set_project_metadata("GDDraw", WORKSPACE_METADATA_KEY if _workspace else METADATA_KEY, saved)
+
+
+func _remove_temporary_tab(group: Dictionary) -> void:
+	if _temporary_id not in group.get("tabs", []): return
+	group.tabs.erase(_temporary_id)
+	group.closed.erase(_temporary_id)
+	if group.active == _temporary_id:
+		for previous in _groups_in(_temporary_layout.get("root", {})):
+			if previous.id == group.id:
+				group.active = previous.active
+				break
+	_sync_group(group)
 
 
 func _render() -> void:
@@ -485,7 +652,7 @@ func _render() -> void:
 		_graph = _build_node(layout)
 		viewport.add_child(_graph)
 	viewport.visible = has_visible_groups()
-	custom_minimum_size = Vector2(DEFAULT_WIDTH if viewport.visible else RAIL_WIDTH, 32)
+	custom_minimum_size = Vector2(360 if _workspace else DEFAULT_WIDTH if viewport.visible else RAIL_WIDTH, 32)
 	_sync_panel_buttons()
 	if retain_focus and is_instance_valid(client_focus) and client_focus.is_visible_in_tree():
 		client_focus.grab_focus()
@@ -523,13 +690,21 @@ func _apply_ratio(split_ref: WeakRef, node: Dictionary) -> void:
 	if not _node_visible(node.first) or not _node_visible(node.second): return
 	var extent := split.size.y if split.vertical else split.size.x
 	var usable := maxf(0, extent - split.get_theme_constant("separation"))
-	split.split_offset = roundi(usable * (float(node.ratio) - 0.5))
+	if node.has("end_size"):
+		split.split_offset = roundi(usable * 0.5 - float(node.end_size))
+	else:
+		split.split_offset = roundi(usable * (float(node.ratio) - 0.5))
 
 
 func _split_dragged(_offset: int, split: SplitContainer, node: Dictionary) -> void:
 	var extent := split.size.y if split.vertical else split.size.x
 	var usable := maxf(1, extent - split.get_theme_constant("separation"))
 	node.ratio = clampf(0.5 + float(split.split_offset) / usable, 0.1, 0.9)
+	if node.has("end_size"):
+		node.end_size = clampf(usable * 0.5 - float(split.split_offset), 0, 1600)
+	if _workspace and _is_viewport_split(node):
+		_viewport_axis = node.axis
+		_viewport_ratios[node.axis] = node.ratio if VIEW_2D in node.first.tabs else 1.0 - float(node.ratio)
 	_save()
 
 

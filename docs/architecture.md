@@ -73,7 +73,7 @@ Unless otherwise noted, source paths in this document are relative to `addons/GD
 
 - `GDDraw.gd` is the `EditorPlugin` entry point.
 - `gddraw_dock.gd` builds and owns the editor dock UI.
-- `gddraw_panel_host.gd` owns registered right-side panels, rail activation,
+- `gddraw_panel_host.gd` owns registered workspace panels, rail activation,
   placement, project layout metadata, validation, migration, and reset.
 - `gddraw_panel_group.gd` owns tab chrome, overflow navigation, placement menus,
   and panel drag feedback; it has no artwork or history responsibilities.
@@ -265,7 +265,7 @@ Current view behavior:
 - The 2D-to-3D entry prompt shows an aspect-preserving thumbnail and exact pixel dimensions of the staged 2D image. It is atomic: **Save** writes the existing path or opens Save As and continues only on success; **Continue Without Saving** captures the still-dirty workspace without writing; **Cancel** clears only the staged transition and preserves the picker choice plus all document/workspace state.
 - **Stop Editing** exits a clean session immediately. An unsaved session uses Save / Save As / Discard / Cancel. Save As writes a new PNG, assigns it to the active material through editor undo/redo, updates session identity/baseline, and exits only after success. Cancel or failure leaves all session state untouched.
 - While a session is active, **File > Stop Editing 3D Texture…** is added with a red destructive marker and calls the same Stop Editing handler. It is removed only after a successful exit.
-- **Stop Editing** is colocated immediately left of the View selector and appears only for an active session. Its tooltip reports the source node/type, material, texture identity, and clean/unsaved state for either mesh or CSG targets.
+- **Stop Editing** is in Tool Options and appears only for an active session. Its tooltip reports the source node/type, material, texture identity, and clean/unsaved state for either mesh or CSG targets.
 - The bottom context row intentionally omits transient status and partial activity history. A future action-history UI should be added only if mutation labels are wired comprehensively to the image-snapshot undo/redo model.
 - Successful exit restores the snapshot (or a normal default canvas when none exists) and clears it so repeated entry/exit cannot leak state.
 - Opening an image or loading/dropping another mesh/image is a destructive session transition. If the active canvas differs from `baseline_image`, the dock stages the transition and requires:
@@ -286,15 +286,15 @@ Current 3D preview navigation follows Godot's default primary mouse conventions:
 ## Split View State
 
 - The dock owns one shared 2D canvas image and one live 3D preview; changing 2D/3D/Split layouts never creates another image buffer or replaces the texture session.
-- Split orientation, independent normalized horizontal/vertical divider ratios, and linked-view preference are stored as project metadata. Both ratios default to 50/50. Horizontal and vertical split containers are rebuilt around the same 2D/3D host controls, preserving their canvas, camera, history, and session state.
-- A compact View dropdown at the right edge of Tool Options exposes 2D, 3D, horizontal split, and vertical split; the linked-hover toggle sits beside it when Split View is active.
+- The workspace panel host owns viewport placement and split sizing. The dock derives its 2D, 3D, or Split mode from the active viewport tabs. Changing placement reparents the same live controls and preserves canvas, camera, history, and session state.
+- The 2D and 3D buttons above Layers toggle their viewport tabs. The View menu provides single-view and split presets, and the linked-hover toggle appears in Tool Options when both viewports are visible.
 - Pan/Grid are overlaid in the 2D pane. Each pane owns a bottom-right zoom cluster, so Split View keeps the 2D percentage and 3D camera distance spatially associated with their canvases.
 - The dock builds triangle and UV-edge connectivity caches once when the preview mesh changes. Hover synchronization uses those caches to draw only the connected island's outer boundary in 2D and 3D; it never fills or obscures the texture.
 - The UV toggle exclusively controls full topology display and applies to both panes: 2D UV edges/vertices and the 3D mesh wire overlay appear and disappear together. Linked-hover boundaries remain a distinct lightweight location cue.
 - Linked hover is view-only: it changes overlay drawing and preview meshes without touching RGBA8 pixels, selection masks, or history. Disabling the link or leaving Split View clears both directions immediately.
 - 2D-to-3D island selection still inherits the documented ambiguity for overlapping UV shells because the current UV lookup uses camera distance as a visibility proxy.
 
-## Reusable right-side panels (0.4.0 milestone 2)
+## Workspace panels
 
 `gddraw_dock.gd` builds the Layers controls and connects their model actions once,
 then registers stable ID `layers`, title, icon, content control, and minimum
@@ -304,40 +304,36 @@ after Layers, with its content, title, palette icon, and 160×100 minimum.
 Additional built-in clients use the same registration method;
 duplicate IDs and duplicate content ownership are rejected.
 
-The host remains the right child of the workspace split, outside the four
-2D/3D canvas arrangements. Both outer split children expand, so a stored panel
-width actually controls divider geometry. Host-owned groups use native
+The host lays out both viewport and tool groups. Host-owned groups use native
 horizontal/vertical split containers with always-visible, 10-pixel handles.
-The rail stays outside the scrollable group area. When minimum-size groups
+The rail stays to the right of the scrollable group area. When minimum-size groups
 cannot fit, horizontal/vertical scrolling preserves access to their controls;
 the rail itself can scroll vertically in a short dock.
 
-The version-2 `GDDraw/right_panel_layout` project metadata contains `width` and
-a `root` tree. A group stores `id`, ordered panel `tabs`, `closed`, `active`, and
+The `GDDraw/workspace_panel_layout` project metadata contains a `root` tree
+and the viewport split preset sizes. A group stores `id`, ordered panel
+`tabs`, `closed`, `active`, and
 derived `visible`. `tabs` retains placement for both open and closed clients;
 `closed` identifies clients omitted from the rendered tab strip.
-A split stores `axis`, normalized `ratio`, `first`, and `second`. Collapse keeps
-the group and ratios in that tree. Each rail icon toggles only its own panel;
-all open clients stay highlighted regardless of the active tab. Closing the
+A split stores `axis`, normalized `ratio`, `first`, and `second`. The sidebar
+split also supports a saved width for its second branch. Collapse keeps the
+group and sizing in that tree. Rail buttons toggle their panels. Closing the
 active client selects the first remaining open tab. Empty groups remain in the
 placement tree but are hidden, retaining orientation/ratios on reopening.
-View > Reset Panel Layout opens every client in one tab group at the default
-280-pixel width. Each group's ⋮ menu
-also exposes reset, collapse, split directions, and moving to other groups.
+View > Reset Panel Layout restores the 2D view with tool panels in a
+280-pixel sidebar including its rail. Each group's ⋮ menu exposes tab closing,
+reset, collapse, split directions, and moving to other groups.
 
 Registration precedes restoration. Validation bounds recursion and group/tab
 counts, rejects duplicate IDs and invalid types/nonfinite numbers, and normalizes
 finite ratios to 0.1–0.9. Unknown panel IDs are dropped from otherwise usable
 groups; an unknown active tab selects the first known tab. Missing registered
-clients are appended closed to the first group. Version-1 visible groups migrate
-their existing tabs as open; hidden groups migrate them as closed. Legacy
-expanded Layers preferences open only the first client. Live version-1 groups
-are also normalized when tool scripts reload. Invalid or empty branches fall back
-to one safe group containing every registered client. Missing/invalid layouts
-migrate the legacy `layers_panel_width` (280–520) and `layers_panel_expanded`
-preferences. Loading is read-only; the next layout operation writes the new
-metadata key. The old keys are retained but no longer written. Layout data is
-outside the replaceable addon and outside document/history serialization.
+clients are appended closed. Migration preserves the legacy sidebar tree,
+width, split orientation, and both viewport divider ratios. Missing sidebar
+layouts fall back to the legacy `layers_panel_width` and
+`layers_panel_expanded` preferences. Loading is read-only. The next layout
+operation writes the workspace metadata, and subsequent divider changes save
+there. Layout data lives outside the addon, document, and undo history.
 
 Panel lifetime is separate from group/split lifetime. The host parks and
 reparents the same content subtrees while rebuilding placement containers;

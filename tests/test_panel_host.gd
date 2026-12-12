@@ -119,7 +119,7 @@ func _temporary_panel() -> void:
 
 func _demo() -> void:
 	# Temporary clients exist only in this standalone review fixture, never in
-	# the production plugin. Use the real dock's View selector for all four modes.
+	# the production plugin. Use the real dock's View menu for the presets.
 	root.size = Vector2i(1200, 720)
 	var dock := Dock.new()
 	root.add_child(dock)
@@ -138,7 +138,6 @@ func _demo() -> void:
 	host.reset_layout()
 	host.move_panel("temporary_4", "main", "right")
 	host.move_panel("temporary_5", host.group_for_panel("temporary_4").id, "bottom")
-	host.set_dock_width(620)
 	dock._on_panel_layout_changed()
 	await settle()
 	print("Panel review fixture: use rail icons, tab arrows, drag tabs, ⋮ placement menus, split handles, and View > Reset Panel Layout.")
@@ -470,20 +469,79 @@ func _dock_integration() -> void:
 	var dock := Dock.new()
 	dock.custom_minimum_size = Vector2(1000, 560)
 	root.add_child(dock)
+	dock.size = Vector2(1200, 680)
 	await settle()
 	var host = dock._panel_host
 	var tree: Tree = dock._layers_tree
-	host.activate_panel("layers")
-	host.set_dock_width(420)
+	var settings := Settings.new()
+	settings.values = {
+		"GDDraw/split_vertical": true,
+		"GDDraw/split_horizontal_ratio_v2": 0.62,
+		"GDDraw/split_vertical_ratio_v2": 0.58,
+		"GDDraw/right_panel_layout": {
+			"version": 2, "width": 420,
+			"root": {"type": "group", "id": "main", "tabs": ["palettes", "layers", "materials"],
+				"closed": ["palettes", "materials"], "active": "layers", "visible": true},
+		},
+	}
+	host.restore_layout(settings)
 	dock._on_panel_layout_changed()
 	await settle()
-	check(absf(host.size.x - 420) <= 1, "restored dock width is applied to actual workspace split geometry")
+	var rail_buttons: Array = host.rail.get_children().filter(func(child: Node) -> bool: return child is Button)
+	check(rail_buttons[0].text == "2D" and rail_buttons[1].text == "3D" and rail_buttons[2] == dock._layers_panel_toggle, "viewport rail buttons are above Layers")
+	check(dock.find_child("View Mode Selector", true, false) == null, "workspace no longer builds the view mode dropdown")
+	check(host.group_for_panel("layers").tabs == ["palettes", "layers", "materials"], "migration preserves legacy tab order and placement")
+	var sidebar: Control = host.group_views.main
+	check(absf(sidebar.size.x + Host.RAIL_WIDTH - 420) <= 1, "migration applies the previous sidebar width")
+	check(dock._canvas_mode == dock.CANVAS_MODE_2D and not host.is_panel_open(Host.VIEW_3D), "migration initially shows only the 2D view")
+	var button_2d: Button = host.panels[Host.VIEW_2D].button
+	var button_3d: Button = host.panels[Host.VIEW_3D].button
+	button_3d.button_pressed = true
+	await settle()
+	var split: SplitContainer = host._graph.get_child(0)
+	check(dock._canvas_mode == dock.CANVAS_MODE_SPLIT and split.vertical, "3D rail opens next to 2D using the migrated split orientation")
+	var usable := split.size.y - split.get_theme_constant("separation")
+	check(absf(split.get_child(0).size.y / usable - 0.58) < 0.015, "real vertical pane geometry reflects the migrated ratio")
+	dock._set_split_layout(false)
+	await settle()
+	split = host._graph.get_child(0)
+	usable = split.size.x - split.get_theme_constant("separation")
+	var ratio: float = split.get_child(0).size.x / usable
+	check(not split.vertical and absf(ratio - 0.62) < 0.015, "real horizontal pane geometry reflects the other migrated ratio (%f)" % ratio)
+	split.split_offset = roundi(usable * -0.07)
+	split.dragged.emit(split.split_offset)
+	check(absf(settings.values["GDDraw/workspace_panel_layout"].root.first.ratio - 0.43) < 0.015, "split drag persists into the dock layout")
+	check(settings.values["GDDraw/split_horizontal_ratio_v2"] == 0.62, "split drag leaves the legacy setting alone")
+	host.restore_layout(settings)
+	dock._on_panel_layout_changed()
+	await settle()
+	split = host._graph.get_child(0)
+	usable = split.size.x - split.get_theme_constant("separation")
+	ratio = split.get_child(0).size.x / usable
+	check(absf(ratio - 0.43) < 0.015, "reloading the dock restores the updated ratio (%f)" % ratio)
+	var group_3d: String = host.group_for_panel(Host.VIEW_3D).id
+	button_3d.button_pressed = false
+	check(not host.is_panel_open(Host.VIEW_3D) and dock._canvas_mode == dock.CANVAS_MODE_2D, "3D button closes its view and keeps 2D visible")
+	button_3d.button_pressed = true
+	check(host.group_for_panel(Host.VIEW_3D).id == group_3d and dock._canvas_mode == dock.CANVAS_MODE_SPLIT, "3D button reopens the same split")
+	var group_2d: String = host.group_for_panel(Host.VIEW_2D).id
+	button_2d.button_pressed = false
+	check(not host.is_panel_open(Host.VIEW_2D) and dock._canvas_mode == dock.CANVAS_MODE_3D, "2D button closes its view and keeps 3D visible")
+	button_2d.button_pressed = true
+	check(host.group_for_panel(Host.VIEW_2D).id == group_2d and dock._canvas_mode == dock.CANVAS_MODE_SPLIT, "2D button reopens the same split")
+	host.activate_panel("layers")
 	host.toggle_panel("layers")
 	await settle()
-	check(absf(host.size.x - Host.RAIL_WIDTH) <= 1, "collapse returns all space except the rail after a resized dock")
+	check(not sidebar.visible and absf(host._graph.get_child(0).size.x - host._graph.size.x) <= 1, "closing the sidebar returns its space to the views")
 	host.toggle_panel("layers")
 	await settle()
-	check(absf(host.size.x - 420) <= 1, "reopening restores the resized dock width")
+	check(absf(sidebar.size.x + Host.RAIL_WIDTH - 420) <= 1, "reopening restores the migrated sidebar width")
+	host.open_temporary_panel("gradient", "Gradient", null, Control.new())
+	check(host.group_for_panel("gradient").id == host.group_for_panel("layers").id, "temporary tool tabs open alongside Layers")
+	host.move_panel(Host.VIEW_3D, host.group_for_panel(Host.VIEW_2D).id, "bottom")
+	host.close_temporary_panel()
+	check(host.viewport_split_axis() == "vertical", "closing a temporary tool keeps viewport moves")
+	check(not str(settings.values["GDDraw/workspace_panel_layout"].root).contains("gradient"), "temporary tool tabs are absent from saved placements")
 	var selected := tree.get_selected()
 	var session = dock._layer_session
 	var canvas = dock._canvas
@@ -505,18 +563,27 @@ func _dock_integration() -> void:
 	for mode in range(4):
 		dock._on_view_mode_selected(mode)
 		host.activate_panel("layers")
-		host.move_panel("layers", host.group_for_panel("layers").id, "right")
+		var view_id := Host.VIEW_3D if mode == dock.CANVAS_MODE_3D else Host.VIEW_2D
+		var view_group: Dictionary = host.group_for_panel(view_id)
+		check(host.move_panel("layers", view_group.id, "tab"), "Layers can share a tab group with a viewport")
+		check(host.group_for_panel("layers").id == view_group.id and host.is_panel_active("layers"), "viewport group accepts a sidebar tab")
+		var view_button: Button = host.panels[view_id].button
+		view_button.button_pressed = false
+		check(not host.is_panel_open(view_id) and host.is_panel_active("layers"), "rail closes an inactive viewport tab")
+		view_button.button_pressed = true
+		check(host.is_panel_active(view_id) and host.is_panel_open("layers"), "rail reopens a viewport in its tab group")
+		check(host.move_panel(view_id, view_group.id, "bottom"), "viewport can move into a split")
 		host.move_panel("temporary_0", host.group_for_panel("temporary_0").id, "bottom")
 		host.toggle_panel("layers")
 		host.toggle_panel("layers")
 		await settle()
-		check(host.get_parent() == dock._workspace_layers_split, "panel placement stays outside canvas layout %d" % mode)
+		check(host.is_ancestor_of(dock._canvas_2d_host) and host.is_ancestor_of(dock._canvas_3d_host), "both live viewports stay in the dock")
 		check(tree == dock._layers_tree and tree.get_selected() == selected, "Layers selection survives layout %d" % mode)
 		check(session == dock._layer_session and canvas == dock._canvas, "model/canvas lifetime survives layout %d" % mode)
 		check(canvas.get_image_copy().get_data() == pixels, "layout %d preserves artwork" % mode)
 		dock._on_menu_command(dock.MenuCommand.VIEW_RESET_PANEL_LAYOUT)
 		await settle()
-		check(host.get_panel_groups().size() == 1, "View reset action recovers layout %d" % mode)
+		check(host.get_panel_groups().size() == 3 and host.is_panel_active(Host.VIEW_2D), "View reset recovers the default workspace")
 	check(dock._history._undo_stack == undo and dock._history._redo_stack == redo, "all panel operations preserve both history stacks")
 	check(tree.item_selected.get_connections().size() == signals_before, "Layers signals connected once across all operations")
 	check(dock._document_baseline_image == baseline and dock._is_2d_document_dirty() == dirty, "layout preserves dirty state and baseline identity")
@@ -567,9 +634,15 @@ func _active_3d_session() -> void:
 	for mode in range(4):
 		dock._on_view_mode_selected(mode)
 		await settle()
-		# Existing workspace view changes may rebuild render nodes. Capture after
-		# that boundary so this assertion isolates panel-placement operations.
 		var preview: MeshInstance3D = dock._paint_3d_mesh
+		var camera: Dictionary = dock._capture_3d_camera_state()
+		var viewport: SubViewport = dock._paint_3d_viewport
+		host.move_panel(Host.VIEW_3D, host.group_for_panel("layers").id, "tab")
+		host.activate_panel("layers")
+		var button_3d: Button = host.panels[Host.VIEW_3D].button
+		button_3d.button_pressed = false
+		button_3d.button_pressed = true
+		host.move_panel(Host.VIEW_3D, host.group_for_panel(Host.VIEW_2D).id, "top")
 		host.activate_panel("layers")
 		host.move_panel("layers", host.group_for_panel("layers").id, "bottom")
 		host.toggle_panel("layers")
@@ -577,7 +650,9 @@ func _active_3d_session() -> void:
 		host.reset_layout()
 		await settle()
 		check(dock._layer_session.get_active_target() == target and target.selected_layer_id == selected, "panel operations preserve active 3D target and selected paint layer in view %d" % mode)
-		check(dock._paint_3d_mesh == preview, "panel operations preserve prepared 3D preview in view %d" % mode)
+		check(dock._paint_3d_viewport == viewport and (preview == null or dock._paint_3d_mesh == preview), "panel moves preserve the prepared 3D viewport")
+		if mode != dock.CANVAS_MODE_2D:
+			check(dock._capture_3d_camera_state() == camera, "panel moves retain 3D camera pose")
 		check(layer.image.get_data() == pixels and dock._texture_3d_layer_coordinator.is_dirty() == dirty, "panel operations preserve dirty 3D pixels in view %d" % mode)
 		check(dock._history._undo_stack == undo and dock._history._redo_stack == redo, "panel operations preserve populated session history in view %d" % mode)
 		check(dock._layers_tree.get_root() == tree_root, "panel operations do not rebuild Layers in view %d" % mode)

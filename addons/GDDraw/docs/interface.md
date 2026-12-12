@@ -2,7 +2,7 @@
 
 GDDraw follows Godot's compact editor layout: menus and contextual options at the top, tools on the left, the drawing workspace in the center, and Layers on the right.
 
-> **Screenshot placeholder:** Add a numbered interface overview. Label the menu bar, tool options, tool rail, 2D canvas, 3D preview, status bar, Layers panel, and view selector.
+> **Screenshot placeholder:** Add a numbered interface overview. Label the menu bar, tool options, tool rail, 2D canvas, 3D preview, status bar, Layers panel, and 2D and 3D rail buttons.
 
 ## Menu bar
 
@@ -54,12 +54,9 @@ See [Tools](tools.md) for every option and interaction.
 
 ## Drawing workspace
 
-The workspace supports four layouts:
+The **2D** and **3D** buttons above Layers toggle the image canvas and the isolated model preview. Each view reopens where you last docked it. You can keep both views visible in separate splits or switch between them as tabs in one group.
 
-- **2D** displays the image canvas.
-- **3D** displays the isolated model preview.
-- **Split Horizontal** places 2D and 3D views above and below each other.
-- **Split Vertical** places the views side by side.
+Use **View > 2D Mode** or **3D Mode** to show one view. **Split Horizontal** places both views side by side, and **Split Vertical** stacks them. You can also drag their tabs to arrange the workspace yourself.
 
 When linked hover is enabled, pointing at a usable UV area in one view highlights its corresponding location in the other.
 
@@ -71,9 +68,11 @@ When the image extends beyond the visible area, hover near the canvas edges to r
 
 The Layers panel can be shown or hidden under **View > Layers Panel**. Its toolbar controls the selected layer's opacity and lock, filters the hierarchy, and optionally enables Scene Sync for a 3D session.
 
-## Right-side panels and placement
+## Dock panels and placement
 
-The palette and material icons below Layers open [Palettes](palettes.md) and [Materials](materials.md). These panels use the same tab groups, horizontal/vertical splits, placement menus, and project layout persistence. Each rail icon independently opens or closes its panel. Drag a panel tab left or right to reorder it. A blue insertion marker shows its destination; dropping on another group's tab strip also uses that position. Tab order is saved with the project layout and survives editor restarts. Drop near a group's left, right, top, or bottom edge to create a split, or use its three-dot placement menu. Drag a split divider to adjust the space it receives. When tabs overflow, the compact arrows at their right select and reveal adjacent tabs. With the tab strip focused, Left/Right selects a neighbor and Home/End selects the first/last tab. Every open panel stays highlighted blue, including inactive tabs. Closing a panel removes its tab but remembers its position and split orientation for reopening and editor restarts. **View > Reset Panel Layout** opens all panels in the default tab group. The group menu can still collapse the entire group. Older layouts gain the available panels while retaining their visibility and arrangement.
+The icons below Layers toggle [Palettes](palettes.md) and [Materials](materials.md). The canvas, preview, and tool panels share the same tab groups. Drag a tab along its strip to reorder it, onto another strip to move it into that group, or near a group's edge to split the workspace. You can also use the group's three-dot menu to move or close a tab or collapse the whole group.
+
+Drag split dividers to resize panels. GDDraw saves tab placement, visibility, and split sizes with the project. When tabs overflow, use the arrow buttons or the Left/Right and Home/End keys with the tab strip focused. Each open panel stays highlighted on the rail. **View > Reset Panel Layout** restores the 2D canvas in the center and the tool tabs on the right.
 
 The [Gradient](gradients.md) helper is available when its tool or an editable Gradient layer is selected. Select the tool or begin a gradient gesture to reveal the helper. Enable **Preferences > Tools > Gradients > Always show Gradient panel button** to keep its rail button available at all times and persist its placement. Its rail button stays highlighted whenever the panel is open, including when a different tab is active.
 

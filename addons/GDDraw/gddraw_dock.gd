@@ -428,9 +428,6 @@ const SETTINGS_SECTION := "GDDraw"
 const DEFAULT_CANVAS_SIZE_KEY := "default_canvas_size"
 const LAYERS_PANEL_EXPANDED_KEY := "layers_panel_expanded"
 const LAYERS_PANEL_WIDTH_KEY := "layers_panel_width"
-const LAYERS_PANEL_COLLAPSED_WIDTH := 34.0
-const LAYERS_PANEL_MIN_WIDTH := 280.0
-const LAYERS_PANEL_DEFAULT_WIDTH := 280.0
 const LAYERS_PANEL_MAX_WIDTH := 520.0
 const LAYERS_PANEL_BORDER_WIDTH := 3
 const LAYER_STATUS_COLUMN_WIDTH := 22
@@ -509,9 +506,6 @@ const DEFAULT_FONT_DIRECTORY := StoragePaths.DEFAULT_FONT_DIR
 const DEFAULT_BRUSH_DIRECTORY := StoragePaths.DEFAULT_BRUSH_DIR
 const UPDATE_STAGING_DIRECTORY := StoragePaths.UPDATE_STAGING_DIR
 const FONT_PICKER_MAX_SIZE := Vector2i(460, 420)
-const SPLIT_HORIZONTAL_RATIO_KEY := "split_horizontal_ratio_v2"
-const SPLIT_VERTICAL_RATIO_KEY := "split_vertical_ratio_v2"
-const SPLIT_VERTICAL_KEY := "split_vertical"
 const LINKED_VIEW_KEY := "linked_view"
 const PREVIEW_LIGHT_ENABLED_KEY := "preview_light_enabled"
 const PREVIEW_LIGHT_INTENSITY_KEY := "preview_light_intensity"
@@ -673,10 +667,6 @@ var _update_progress: ProgressBar
 var _update_progress_label: Label
 var _workspace_region: Control
 var _workspace_content: VBoxContainer
-var _workspace_layers_split: HSplitContainer
-var _canvas_region: Control
-var _canvas_area: Control
-var _canvas_split: SplitContainer
 var _canvas_2d_host: Control
 var _canvas_3d_host: Control
 var _canvas: Control
@@ -712,7 +702,6 @@ var _material_save_waiting := false
 var _material_3d_channels := {}
 var _gradient_panel: VBoxContainer
 var _panel_host: PanelContainer
-var _layers_panel_root: PanelContainer
 var _layers_panel_content: VBoxContainer
 var _layers_panel_toggle: Button
 var _layers_panel_surface: PanelContainer
@@ -1025,7 +1014,6 @@ var _default_canvas_width: SpinBox
 var _default_canvas_height: SpinBox
 var _zoom_label: Label
 var _zoom_3d_label: Label
-var _view_mode_selector: OptionButton
 var _linked_view_toggle: Button
 var _zoom_3d_in_button: Button
 var _zoom_3d_out_button: Button
@@ -1092,7 +1080,6 @@ var _selection_commit_separator: Control
 var _selection_commit_button: Button
 var _selection_cancel_button: Button
 var _eyedropper_options: HBoxContainer
-var _view_controls_separator: Control
 var _view_link_separator: Control
 var _tool_options_corner_icon: TextureRect
 var _tool_options_vertical_separator: VSeparator
@@ -1174,12 +1161,9 @@ var _update_retry_mode := "check"
 var _release_url_opener := Callable()
 var _canvas_mode := CANVAS_MODE_2D
 var _canvas_mode_3d := false
-var _split_vertical := false
-var _split_horizontal_ratio := 0.5
-var _split_vertical_ratio := 0.5
+var _paint_3d_preview_needs_sync := false
 var _linked_view_enabled := true
 var _layers_panel_expanded := false
-var _layers_panel_width := LAYERS_PANEL_DEFAULT_WIDTH
 var _syncing_layers_ui := false
 var _layers_content_background_color := TOOL_BUTTON_PANEL_COLOR
 var _preview_light_enabled := true
@@ -1276,7 +1260,7 @@ func initialize() -> void:
 	_ui_built = true
 	name = "GDDraw"
 	_ensure_helpers()
-	_load_split_view_preferences()
+	_load_view_preferences()
 	_tool_limits.load_settings(_get_editor_settings())
 	_load_custom_brush_presets()
 	size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -1291,13 +1275,10 @@ func initialize() -> void:
 	call_deferred("_recover_update_transaction")
 
 
-func _load_split_view_preferences() -> void:
+func _load_view_preferences() -> void:
 	var editor_settings := _get_editor_settings()
 	if not editor_settings:
 		return
-	_split_horizontal_ratio = clampf(float(editor_settings.get_project_metadata(SETTINGS_SECTION, SPLIT_HORIZONTAL_RATIO_KEY, 0.5)), 0.2, 0.8)
-	_split_vertical_ratio = clampf(float(editor_settings.get_project_metadata(SETTINGS_SECTION, SPLIT_VERTICAL_RATIO_KEY, 0.5)), 0.2, 0.8)
-	_split_vertical = bool(editor_settings.get_project_metadata(SETTINGS_SECTION, SPLIT_VERTICAL_KEY, false))
 	_linked_view_enabled = bool(editor_settings.get_project_metadata(SETTINGS_SECTION, LINKED_VIEW_KEY, true))
 	_preview_light_enabled = bool(editor_settings.get_project_metadata(SETTINGS_SECTION, PREVIEW_LIGHT_ENABLED_KEY, true))
 	_preview_light_intensity_value = _clamp_preview_light_intensity(float(editor_settings.get_project_metadata(
@@ -1309,16 +1290,6 @@ func _load_split_view_preferences() -> void:
 	_paint_3d_gizmo_visible = bool(editor_settings.get_project_metadata(SETTINGS_SECTION, PREVIEW_TRANSFORM_GIZMO_VISIBLE_KEY, false))
 	_preview_3d_grid_visible = bool(editor_settings.get_project_metadata(SETTINGS_SECTION, PREVIEW_3D_GRID_VISIBLE_KEY, true))
 	_preview_3d_displacement = bool(editor_settings.get_project_metadata(SETTINGS_SECTION, PREVIEW_3D_DISPLACEMENT_KEY, true))
-
-
-func _save_split_view_preferences() -> void:
-	var editor_settings := _get_editor_settings()
-	if not editor_settings:
-		return
-	editor_settings.set_project_metadata(SETTINGS_SECTION, SPLIT_HORIZONTAL_RATIO_KEY, _split_horizontal_ratio)
-	editor_settings.set_project_metadata(SETTINGS_SECTION, SPLIT_VERTICAL_RATIO_KEY, _split_vertical_ratio)
-	editor_settings.set_project_metadata(SETTINGS_SECTION, SPLIT_VERTICAL_KEY, _split_vertical)
-	editor_settings.set_project_metadata(SETTINGS_SECTION, LINKED_VIEW_KEY, _linked_view_enabled)
 
 
 func _save_preview_light_preferences() -> void:
@@ -1347,10 +1318,7 @@ func _notification(what: int) -> void:
 		queue_redraw()
 		call_deferred("_position_screen_capture_notice")
 		call_deferred("_reposition_help_update_badge")
-		call_deferred("_apply_layers_panel_width")
 		_resize_3d_paint_viewport()
-		if _canvas_mode == CANVAS_MODE_SPLIT:
-			call_deferred("_apply_split_ratio")
 	elif what in [NOTIFICATION_APPLICATION_FOCUS_OUT, NOTIFICATION_WM_WINDOW_FOCUS_OUT]:
 		# Mouse-up already accepted this stroke. Background surface preparation
 		# may still be replaying it; switching windows must not undo that work.
@@ -2574,8 +2542,9 @@ func _sync_menu_state() -> void:
 	_set_menu_item_checked(_tool_menu, MenuCommand.TOOL_STROKE_OVERLAP, _canvas.stroke_overlap_enabled)
 	_set_menu_item_checked(_view_menu, MenuCommand.VIEW_MODE_2D, _canvas_mode == CANVAS_MODE_2D)
 	_set_menu_item_checked(_view_menu, MenuCommand.VIEW_MODE_3D, _canvas_mode == CANVAS_MODE_3D)
-	_set_menu_item_checked(_view_menu, MenuCommand.VIEW_MODE_SPLIT_HORIZONTAL, _canvas_mode == CANVAS_MODE_SPLIT and not _split_vertical)
-	_set_menu_item_checked(_view_menu, MenuCommand.VIEW_MODE_SPLIT_VERTICAL, _canvas_mode == CANVAS_MODE_SPLIT and _split_vertical)
+	var split_axis: String = _panel_host.viewport_split_axis() if _panel_host and _canvas_mode == CANVAS_MODE_SPLIT else ""
+	_set_menu_item_checked(_view_menu, MenuCommand.VIEW_MODE_SPLIT_HORIZONTAL, split_axis == "horizontal")
+	_set_menu_item_checked(_view_menu, MenuCommand.VIEW_MODE_SPLIT_VERTICAL, split_axis == "vertical")
 	_set_menu_item_checked(_view_menu, MenuCommand.VIEW_LAYERS_PANEL, _layers_panel_expanded)
 	_set_menu_item_checked(_view_menu, MenuCommand.VIEW_PALETTES_PANEL, _panel_host.is_panel_open("palettes") if _panel_host else false)
 	_set_menu_item_checked(_view_menu, MenuCommand.VIEW_GRID_2D, _canvas.show_grid)
@@ -3401,19 +3370,6 @@ func _build_options_bar() -> void:
 	_stop_3d_session_button.pressed.connect(_stop_3d_texture_session)
 	options_bar.add_child(_stop_3d_session_button)
 
-	_view_controls_separator = _add_tool_options_separator(options_bar, "View Controls Separator")
-
-	_view_mode_selector = OptionButton.new()
-	_view_mode_selector.name = "View Mode Selector"
-	_view_mode_selector.add_item("2D", 0)
-	_view_mode_selector.add_item("3D", 1)
-	_view_mode_selector.add_item("Split Horizontal", 2)
-	_view_mode_selector.add_item("Split Vertical", 3)
-	_view_mode_selector.custom_minimum_size.x = 120
-	_view_mode_selector.tooltip_text = "Choose the 2D, 3D, or Split View layout"
-	_view_mode_selector.item_selected.connect(_on_view_mode_selected)
-	options_bar.add_child(_view_mode_selector)
-
 	_view_link_separator = _add_tool_options_separator(options_bar, "View Link Separator")
 
 	_linked_view_toggle = _make_icon_button("unlink_0.svg", "Link 2D and 3D hover previews", true, "link_1.svg")
@@ -3425,31 +3381,28 @@ func _build_options_bar() -> void:
 
 
 func _build_layer_workspace(parent: Container) -> void:
-	_workspace_layers_split = HSplitContainer.new()
-	_workspace_layers_split.name = "Workspace And Layers Split"
-	_workspace_layers_split.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_workspace_layers_split.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_workspace_layers_split.dragger_visibility = (
-		SplitContainer.DRAGGER_VISIBLE
-		if _layers_panel_expanded
-		else SplitContainer.DRAGGER_HIDDEN_COLLAPSED
-	)
-	_workspace_layers_split.add_theme_constant_override("autohide", 0)
-	_workspace_layers_split.dragged.connect(_on_layers_panel_dragged)
-	parent.add_child(_workspace_layers_split)
-	_build_canvas_region(_workspace_layers_split)
-	_build_layers_panel(_workspace_layers_split)
-	call_deferred("_apply_layers_panel_width")
-
-
-func _build_layers_panel(parent: Container) -> void:
-	_panel_host = PanelHost.new()
+	_panel_host = PanelHost.new(true)
 	_panel_host.menu_created.connect(_register_panel_menu_icon)
-	_layers_panel_root = _panel_host
 	_layers_content_background_color = _get_layers_tab_background_color()
 	_panel_host.surface_color = _layers_content_background_color
 	_panel_host.outline_color = _get_layers_outline_color()
 	parent.add_child(_panel_host)
+	_build_canvas_views()
+	for view in [[PanelHost.VIEW_2D, "2D", _canvas_2d_host], [PanelHost.VIEW_3D, "3D", _canvas_3d_host]]:
+		var button := Button.new()
+		button.text = view[1]
+		button.add_theme_font_size_override("font_size", 12)
+		button.add_theme_color_override("font_pressed_color", Color("#81BFFF"))
+		button.add_theme_color_override("font_hover_pressed_color", Color("#81BFFF"))
+		_panel_host.register_panel(view[0], view[1], null, view[2], Vector2(240, 110), button)
+	_panel_host.add_rail_divider()
+	_build_layers_panel()
+	_panel_host.restore_layout(_get_editor_settings())
+	_panel_host.layout_changed.connect(_on_panel_layout_changed)
+	_on_panel_layout_changed()
+
+
+func _build_layers_panel() -> void:
 	_layers_panel_toggle = _make_icon_button("layers_0.svg", "Layers", true, "layers_1.svg")
 	_layers_panel_content = VBoxContainer.new()
 	_layers_panel_content.name = "Layers Panel Content"
@@ -3658,14 +3611,6 @@ func _build_layers_panel(parent: Container) -> void:
 	_gradient_panel.edit_layer_requested.connect(func(): _select_tool(GDDrawCanvasControl.ToolMode.GRADIENT))
 	_gradient_always_show_panel = _get_gradient_always_show_panel()
 	if _gradient_always_show_panel: _register_persistent_gradient_panel()
-	_panel_host.restore_layout(_get_editor_settings(), _layers_panel_width, _layers_panel_expanded)
-	_panel_host.layout_changed.connect(_on_panel_layout_changed)
-	var group: Dictionary = _panel_host.group_for_panel("layers")
-	var view: Control = _panel_host.group_views[group.id]
-	_layers_panel_surface = view
-	_layers_tab_strip = view.strip
-	_layers_panel_tabs = view.tabs
-	_on_panel_layout_changed()
 
 
 func _make_layers_panel_outline_style() -> StyleBoxFlat:
@@ -3706,7 +3651,6 @@ func _on_layers_panel_toggled(expanded: bool) -> void:
 
 func _on_panel_layout_changed() -> void:
 	_layers_panel_expanded = _panel_host.is_panel_open("layers")
-	_layers_panel_width = _panel_host.dock_width
 	var group: Dictionary = _panel_host.group_for_panel("layers")
 	var view: Control = _panel_host.group_views[group.id]
 	_layers_panel_surface = view
@@ -3714,13 +3658,9 @@ func _on_panel_layout_changed() -> void:
 	_layers_panel_tabs = view.tabs
 	for id in _panel_host.panels:
 		var button: Button = _panel_host.panels[id].button
-		button.set_pressed_no_signal(_panel_host.is_panel_open(id))
 		_update_toggle_button_icon(button)
-	_workspace_layers_split.dragger_visibility = (
-		SplitContainer.DRAGGER_VISIBLE if _panel_host.has_visible_groups()
-		else SplitContainer.DRAGGER_HIDDEN_COLLAPSED)
+	_sync_docked_viewports()
 	_sync_menu_state()
-	call_deferred("_apply_layers_panel_width")
 
 
 func _on_layers_filter_changed(_text: String) -> void:
@@ -3789,30 +3729,6 @@ func _scale_layer_ui_icon(texture: Texture2D, maximum_size: int) -> Texture2D:
 
 func _get_layers_filter_text() -> String:
 	return _layers_filter_field.text.strip_edges().to_lower() if _layers_filter_field else ""
-
-
-func _apply_layers_panel_width() -> void:
-	if not _workspace_layers_split or not _layers_panel_root:
-		return
-	var total_width := _workspace_layers_split.size.x
-	if total_width <= 0.0:
-		return
-	var separation := float(_workspace_layers_split.get_theme_constant("separation"))
-	if _workspace_layers_split.dragger_visibility == SplitContainer.DRAGGER_HIDDEN_COLLAPSED:
-		separation = 0.0
-	var usable_width := maxf(0.0, total_width - separation)
-	var desired_width := LAYERS_PANEL_COLLAPSED_WIDTH
-	if _panel_host and _panel_host.has_visible_groups():
-		var maximum := maxf(LAYERS_PANEL_MIN_WIDTH, usable_width - 360.0)
-		desired_width = clampf(_layers_panel_width, LAYERS_PANEL_MIN_WIDTH, maximum)
-	_workspace_layers_split.split_offset = roundi(usable_width * 0.5 - desired_width)
-
-
-func _on_layers_panel_dragged(_offset: int) -> void:
-	if not _panel_host or not _panel_host.has_visible_groups():
-		return
-	_layers_panel_width = _layers_panel_root.size.x
-	_panel_host.set_dock_width(_layers_panel_width)
 
 
 func _refresh_layers_tree(preferred_selection: Dictionary = {}) -> void:
@@ -6386,41 +6302,22 @@ func _on_layers_target_lock_toggled(enabled: bool) -> void:
 	_set_status("3D paint target locked." if _layer_session.target_lock_enabled else "3D paint target routing unlocked.")
 
 
-func _build_canvas_region(parent: Container) -> void:
-	_canvas_region = Control.new()
-	_canvas_region.custom_minimum_size = Vector2(360, 220)
-	_canvas_region.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_canvas_region.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_canvas_region.clip_contents = true
-	parent.add_child(_canvas_region)
-
-	_canvas_area = VSplitContainer.new() if _split_vertical else HSplitContainer.new()
-	_canvas_area.focus_mode = Control.FOCUS_CLICK
-	_canvas_area.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_canvas_region.add_child(_canvas_area)
-	_canvas_split = _canvas_area as SplitContainer
-	_canvas_split.split_offset = 0
-	_canvas_split.dragger_visibility = SplitContainer.DRAGGER_VISIBLE
-	_canvas_split.dragged.connect(_on_split_dragged)
-
+func _build_canvas_views() -> void:
 	_canvas_2d_host = Control.new()
-	_canvas_2d_host.custom_minimum_size = Vector2(240, 110) if _split_vertical else Vector2(240, 220)
-	_canvas_2d_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_canvas_2d_host.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_canvas_2d_host.name = "2D Canvas Host"
+	_canvas_2d_host.clip_contents = true
 	_canvas_2d_host.focus_mode = Control.FOCUS_CLICK
-	_canvas_area.add_child(_canvas_2d_host)
+	_panel_host.parking.add_child(_canvas_2d_host)
 
 	_canvas_3d_host = MeshDropHost.new()
 	_canvas_3d_host.name = "3D Canvas Host"
 	_canvas_3d_host.tooltip_text = "Drop a mesh to choose its texture; unsaved 2D pixel changes are protected before the session starts"
-	_canvas_3d_host.custom_minimum_size = Vector2(240, 110) if _split_vertical else Vector2(240, 220)
-	_canvas_3d_host.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_canvas_3d_host.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_canvas_3d_host.clip_contents = true
 	_canvas_3d_host.focus_mode = Control.FOCUS_CLICK
 	_canvas_3d_host.mouse_filter = Control.MOUSE_FILTER_PASS
 	(_canvas_3d_host as MeshDropHost).mesh_data_dropped.connect(_on_3d_mesh_drop_requested)
 	_canvas_3d_host.visible = false
-	_canvas_area.add_child(_canvas_3d_host)
+	_panel_host.parking.add_child(_canvas_3d_host)
 
 	_canvas = _make_canvas_control()
 	var editor_settings := _get_editor_settings()
@@ -6508,8 +6405,8 @@ func _create_3d_paint_view() -> SubViewportContainer:
 	view.mouse_default_cursor_shape = Control.CURSOR_ARROW
 	view.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	view.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	view.custom_minimum_size = Vector2(360, 220)
 	view.gui_input.connect(_on_3d_paint_view_gui_input)
+	view.resized.connect(_resize_3d_paint_viewport, CONNECT_DEFERRED)
 	view.mouse_exited.connect(_hide_3d_brush_preview)
 	view.mouse_exited.connect(_on_3d_paint_view_mouse_exited)
 	view.mesh_data_dropped.connect(_on_3d_mesh_drop_requested)
@@ -9772,13 +9669,22 @@ func _close_preferences() -> void:
 
 
 func _select_canvas_mode(mode_id: int) -> void:
-	_resolve_3d_brush_gesture(false)
-	if mode_id < CANVAS_MODE_2D or mode_id > CANVAS_MODE_SPLIT:
+	if not _panel_host or mode_id < CANVAS_MODE_2D or mode_id > CANVAS_MODE_SPLIT:
 		return
-	if mode_id != _canvas_mode:
-		_cancel_3d_surface_shape("Canceled 3D shape preview because the view changed.", true)
-	if _canvas_mode == CANVAS_MODE_SPLIT and mode_id != CANVAS_MODE_SPLIT:
-		_capture_split_ratio()
+	_panel_host.show_viewports(mode_id != CANVAS_MODE_3D, mode_id != CANVAS_MODE_2D)
+
+
+func _sync_docked_viewports() -> void:
+	var show_2d: bool = _panel_host.is_panel_active(PanelHost.VIEW_2D)
+	var show_3d: bool = _panel_host.is_panel_active(PanelHost.VIEW_3D)
+	var mode_id := CANVAS_MODE_2D
+	if show_3d:
+		mode_id = CANVAS_MODE_SPLIT if show_2d else CANVAS_MODE_3D
+	if mode_id == _canvas_mode:
+		return
+	var was_3d := _canvas_mode_3d
+	_resolve_3d_brush_gesture(false)
+	_cancel_3d_surface_shape("Canceled 3D shape preview because the view changed.", true)
 	if mode_id != CANVAS_MODE_SPLIT:
 		_hide_3d_hover_debug_marker("canvas mode changed")
 		_hide_3d_hover_triangle()
@@ -9786,40 +9692,30 @@ func _select_canvas_mode(mode_id: int) -> void:
 			_canvas.clear_external_hover_uv()
 			_canvas.clear_external_hover_triangle()
 	_canvas_mode = mode_id
-	_canvas_mode_3d = mode_id == CANVAS_MODE_3D or mode_id == CANVAS_MODE_SPLIT
+	_canvas_mode_3d = show_3d
 	if not _canvas_mode_3d:
 		_stop_3d_freelook()
 	_update_canvas_resize_control_availability()
 	var split_mode := mode_id == CANVAS_MODE_SPLIT
 	_update_3d_context_control_visibility()
-	if _canvas_2d_host:
-		_canvas_2d_host.visible = mode_id != CANVAS_MODE_3D or not _paint_3d_view
-	if _canvas_3d_host:
-		_canvas_3d_host.visible = _canvas_mode_3d
 	if _canvas:
 		_canvas.uv_overlay_visible = _canvas_mode_3d and _uv_overlay_toggle and _uv_overlay_toggle.button_pressed
 	_update_3d_wire_overlay_visibility()
-	if _paint_3d_view:
-		_paint_3d_view.visible = _canvas_mode_3d
 	if _canvas_mode_3d:
 		_connect_editor_selection_changed()
 		if _texture_3d_session and _texture_3d_session.has_active_session():
-			_sync_3d_paint_view()
+			if not was_3d:
+				_sync_active_3d_uv_overlay()
+				if _paint_3d_preview_needs_sync or not is_instance_valid(_paint_3d_mesh):
+					_sync_3d_paint_view(is_instance_valid(_paint_3d_mesh))
 			_set_active_3d_session_status(split_mode)
 		else:
-			_clear_3d_paint_mesh()
-			_apply_empty_3d_camera_pose()
 			_update_3d_selection_status()
 	else:
 		_disconnect_editor_selection_changed()
 		if _canvas:
 			_canvas.uv_overlay_visible = false
-			_canvas.clear_uv_overlay_data()
-		if _paint_3d_view:
-			_clear_3d_paint_mesh()
 		_set_status("2D canvas mode active.")
-	if split_mode:
-		call_deferred("_apply_split_ratio")
 	_update_split_view_controls()
 	_update_tool_options_visibility()
 	_sync_menu_state()
@@ -9901,13 +9797,8 @@ func _focus_first_dirty_coordinated_target() -> bool:
 
 
 func _update_split_view_controls() -> void:
-	if _view_mode_selector:
-		var selected_index := 0
-		if _canvas_mode == CANVAS_MODE_3D:
-			selected_index = 1
-		elif _canvas_mode == CANVAS_MODE_SPLIT:
-			selected_index = 3 if _split_vertical else 2
-		_view_mode_selector.select(selected_index)
+	if _view_link_separator:
+		_view_link_separator.visible = _canvas_mode == CANVAS_MODE_SPLIT
 	if _linked_view_toggle:
 		_linked_view_toggle.visible = _canvas_mode == CANVAS_MODE_SPLIT
 		_linked_view_toggle.set_pressed_no_signal(_linked_view_enabled)
@@ -9921,6 +9812,7 @@ func _update_split_view_controls() -> void:
 
 
 func _on_view_mode_selected(index: int) -> void:
+	# Keep the original preset entry point for callers using preset indices.
 	match index:
 		0:
 			_select_canvas_mode(CANVAS_MODE_2D)
@@ -9941,7 +9833,9 @@ func _on_linked_view_toggled(enabled: bool) -> void:
 		if _canvas:
 			_canvas.clear_external_hover_uv()
 			_canvas.clear_external_hover_triangle()
-	_save_split_view_preferences()
+	var settings := _get_editor_settings()
+	if settings:
+		settings.set_project_metadata(SETTINGS_SECTION, LINKED_VIEW_KEY, _linked_view_enabled)
 	_sync_menu_state()
 
 
@@ -10340,66 +10234,7 @@ func _set_canvas_mode_3d(enabled: bool) -> void:
 
 
 func _set_split_layout(vertical: bool) -> void:
-	if _canvas_mode == CANVAS_MODE_SPLIT:
-		_capture_split_ratio()
-	if _split_vertical != vertical:
-		_split_vertical = vertical
-		_rebuild_split_container()
-	_save_split_view_preferences()
-	_select_canvas_mode(CANVAS_MODE_SPLIT)
-
-
-func _rebuild_split_container() -> void:
-	if not _canvas_region or not _canvas_area or not _canvas_2d_host or not _canvas_3d_host:
-		return
-	var old_area := _canvas_area
-	old_area.remove_child(_canvas_2d_host)
-	old_area.remove_child(_canvas_3d_host)
-	_canvas_area = VSplitContainer.new() if _split_vertical else HSplitContainer.new()
-	_canvas_area.focus_mode = Control.FOCUS_CLICK
-	_canvas_area.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	_canvas_region.add_child(_canvas_area)
-	_canvas_region.move_child(_canvas_area, old_area.get_index())
-	_canvas_split = _canvas_area as SplitContainer
-	_canvas_split.dragger_visibility = SplitContainer.DRAGGER_VISIBLE
-	_canvas_split.dragged.connect(_on_split_dragged)
-	_canvas_2d_host.custom_minimum_size = Vector2(240, 110) if _split_vertical else Vector2(240, 220)
-	_canvas_3d_host.custom_minimum_size = Vector2(240, 110) if _split_vertical else Vector2(240, 220)
-	_canvas_area.add_child(_canvas_2d_host)
-	_canvas_area.add_child(_canvas_3d_host)
-	old_area.queue_free()
-	call_deferred("_apply_split_ratio")
-
-
-func _on_split_dragged(_offset: int) -> void:
-	_capture_split_ratio()
-	_save_split_view_preferences()
-
-
-func _capture_split_ratio() -> void:
-	if not _canvas_split:
-		return
-	var available := _canvas_split.size.y if _split_vertical else _canvas_split.size.x
-	if available <= 0.0:
-		return
-	# SplitContainer offsets are relative to the centered divider: zero is 50/50.
-	var ratio := clampf(0.5 + float(_canvas_split.split_offset) / available, 0.2, 0.8)
-	if _split_vertical:
-		_split_vertical_ratio = ratio
-	else:
-		_split_horizontal_ratio = ratio
-
-
-func _apply_split_ratio() -> void:
-	if not _canvas_split or not _canvas_2d_host or not _canvas_3d_host:
-		return
-	if _canvas_mode != CANVAS_MODE_SPLIT:
-		return
-	var available := _canvas_split.size.y if _split_vertical else _canvas_split.size.x
-	if available <= 0.0:
-		return
-	var ratio := _split_vertical_ratio if _split_vertical else _split_horizontal_ratio
-	_canvas_split.split_offset = roundi(available * (ratio - 0.5))
+	if _panel_host: _panel_host.split_viewports("vertical" if vertical else "horizontal")
 
 
 func _on_shape_toggled(enabled: bool) -> void:
@@ -18123,8 +17958,12 @@ func _set_uv_overlay_enabled(enabled: bool) -> void:
 
 
 func _sync_3d_paint_view(preserve_camera := false, texture_image: Image = null) -> void:
-	if not _paint_3d_view or not _canvas_mode_3d:
+	if not _paint_3d_view:
 		return
+	if not _canvas_mode_3d:
+		_paint_3d_preview_needs_sync = true
+		return
+	_paint_3d_preview_needs_sync = false
 	if not _texture_3d_session or not _texture_3d_session.has_active_session():
 		_clear_3d_paint_mesh()
 		return
@@ -21889,9 +21728,10 @@ func _on_window_files_dropped(files: PackedStringArray) -> void:
 				return
 		_set_status("Drop a supported image file into the Custom fill source area.")
 		return
-	if not _is_mouse_over_canvas_area():
+	var over_3d := _is_mouse_over_canvas_view(_canvas_3d_host)
+	if not over_3d and not _is_mouse_over_canvas_view(_canvas_2d_host):
 		return
-	if _canvas_mode_3d and ModelDrop.extract(files) != null:
+	if over_3d and ModelDrop.extract(files) != null:
 		_on_3d_mesh_drop_requested(files)
 		return
 	for file in files:
@@ -21912,20 +21752,20 @@ func _is_mouse_over_custom_fill_drop_target() -> bool:
 	return Rect2(target_screen_position, _custom_fill_drop_target.size).has_point(Vector2(DisplayServer.mouse_get_position()))
 
 
-func _is_mouse_over_canvas_area() -> bool:
-	if not _canvas_region or not _canvas_region.is_visible_in_tree():
+func _is_mouse_over_canvas_view(view: Control) -> bool:
+	if not view or not view.is_visible_in_tree():
 		return false
+	var bounds := view.get_global_rect().intersection(_panel_host.viewport.get_global_rect())
 	# Native OS file drags (notably Windows Explorer drags) may not send
 	# viewport mouse-motion events before Window.files_dropped. In that case
 	# get_local_mouse_position() is stale, so compare the OS cursor with the
 	# canvas's screen-space rectangle first.
 	var window := _file_drop_window if _file_drop_window else get_window()
 	if window:
-		var canvas_screen_position := Vector2(window.position) + _canvas_region.get_global_rect().position
-		var canvas_screen_rect := Rect2(canvas_screen_position, _canvas_region.size)
+		var canvas_screen_rect := Rect2(Vector2(window.position) + bounds.position, bounds.size)
 		if canvas_screen_rect.has_point(Vector2(DisplayServer.mouse_get_position())):
 			return true
-	return Rect2(Vector2.ZERO, _canvas_region.size).has_point(_canvas_region.get_local_mouse_position())
+	return bounds.has_point(view.get_global_mouse_position())
 
 
 func _create_sprite() -> void:

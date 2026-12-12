@@ -297,6 +297,8 @@ func _build_menu() -> void:
 		if group.id != group_id:
 			_add_action("Move active tab to " + host.group_title(group), ["move", group.id, "tab"])
 	popup.add_separator()
+	if not tab_ids.is_empty():
+		_add_action("Close active tab", ["close"])
 	_add_action("Collapse group", ["collapse"])
 	_add_action("Reset panel layout", ["reset"])
 
@@ -310,5 +312,6 @@ func _menu_selected(index: int) -> void:
 	var action: Array = _menu_actions[index]
 	match action[0]:
 		"move": host.move_panel.call_deferred(tab_ids[tabs.current_tab], action[1], action[2])
+		"close": host.close_panel.call_deferred(tab_ids[tabs.current_tab])
 		"collapse": host.collapse_group.call_deferred(group_id)
 		"reset": host.reset_layout.call_deferred()
